@@ -1,0 +1,12 @@
+const router = require('express').Router();
+const {ejecutar} = require('../controllers/greComercial.controllers');
+const base = '/comercial/gre/:id_anfitrion/:id_invitado/:documento_id';
+router.get(`${base}/catalogos`,ejecutar('catalogos'));
+router.get(`${base}/compras`,ejecutar('compras'));
+router.get(`${base}/guias`,ejecutar('listado'));
+router.post(`${base}/guias`,ejecutar('crear'));
+const detalle = `${base}/guias/:periodo/:cod/:serie/:numero`;
+router.get(detalle,ejecutar('detalle'));
+router.put(detalle,ejecutar('editar'));
+router.post(`${detalle}/anular`,ejecutar('anular'));
+module.exports = router;

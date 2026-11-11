@@ -145,10 +145,17 @@ CREATE TABLE public.mco_sire_propuesta (
   CONSTRAINT mco_sire_propuesta_numero_chk CHECK (length(btrim(numero)) > 0),
   CONSTRAINT mco_sire_propuesta_proveedor_chk CHECK (
     length(btrim(tipo_doc_proveedor)) > 0
-    AND length(btrim(documento_proveedor)) > 0
-    AND documento_proveedor = r_documento_id
     AND length(btrim(proveedor)) > 0
-    AND (tipo_doc_proveedor <> '6' OR documento_proveedor ~ '^[0-9]{11}$')
+    AND (
+      -- SUNAT usa tipo 54 / tipo documento 0 para operaciones sin documento
+      -- de proveedor; el TXT puede traer ese campo vacío o con valor "0".
+      (tipo_comprobante = '54' AND tipo_doc_proveedor = '0' AND btrim(documento_proveedor) IN ('', '0'))
+      OR (
+        length(btrim(documento_proveedor)) > 0
+        AND documento_proveedor = r_documento_id
+        AND (tipo_doc_proveedor <> '6' OR documento_proveedor ~ '^[0-9]{11}$')
+      )
+    )
   ),
   CONSTRAINT mco_sire_propuesta_moneda_chk CHECK (moneda ~ '^[A-Z]{3}$'),
   CONSTRAINT mco_sire_propuesta_tc_chk CHECK (tipo_cambio >= 0),

@@ -69,9 +69,14 @@ CREATE TABLE IF NOT EXISTS public.mco_sire_propuesta_det (
   CONSTRAINT mco_sire_propuesta_det_numero_chk CHECK (length(btrim(numero)) > 0),
   CONSTRAINT mco_sire_propuesta_det_proveedor_chk CHECK (
     length(btrim(tipo_doc_proveedor)) > 0
-    AND length(btrim(documento_proveedor)) > 0
     AND length(btrim(proveedor)) > 0
-    AND (tipo_doc_proveedor <> '6' OR documento_proveedor ~ '^[0-9]{11}$')
+    AND (
+      (tipo_comprobante = '54' AND tipo_doc_proveedor = '0' AND btrim(documento_proveedor) IN ('', '0'))
+      OR (
+        length(btrim(documento_proveedor)) > 0
+        AND (tipo_doc_proveedor <> '6' OR documento_proveedor ~ '^[0-9]{11}$')
+      )
+    )
   ),
   CONSTRAINT mco_sire_propuesta_det_moneda_chk CHECK (moneda ~ '^[A-Z]{3}$'),
   CONSTRAINT mco_sire_propuesta_det_tc_chk CHECK (tipo_cambio >= 0),

@@ -24,9 +24,16 @@ const joinNombreRuta = `
            nombre AS nombre_ruta
       FROM mve_transruta
   ) ruta
-    ON ruta.ruta_id_usuario = id_usuario
-   AND ruta.ruta_documento_id = documento_id
-   AND ruta.ruta_id_ruta = id_ruta
+    ON ruta.ruta_id_usuario = tv.id_usuario
+   AND ruta.ruta_documento_id = tv.documento_id
+   AND ruta.ruta_id_ruta = tv.id_ruta
+`;
+
+const joinPuntoVentaDestino = `
+  LEFT JOIN mad_punto_venta punto_destino
+    ON punto_destino.id_usuario = tv.id_usuario
+   AND punto_destino.documento_id = tv.documento_id
+   AND punto_destino.id_punto_venta = tv.id_punto_venta_dest
 `;
 
 // La fecha del servidor en hora Lima. La usa la grabacion de encomiendas para
@@ -64,7 +71,19 @@ const obtenerOperacionCreada = async ({
   periodo, id_usuario, documento_id,
   r_cod, r_serie, r_numero, elemento,
 }) => {
-  const query = `SELECT ${columnasVentaTrans} FROM mve_transventa WHERE periodo = $1 AND id_usuario = $2 AND documento_id = $3 AND r_cod = $4 AND r_serie = $5 AND r_numero = $6 AND elemento = $7`;
+  const query = `
+    SELECT ${columnasVentaTransDesde('tv')},
+           punto_destino.telefono AS punto_venta_dest_telefono
+      FROM mve_transventa tv
+      ${joinPuntoVentaDestino}
+     WHERE tv.periodo = $1
+       AND tv.id_usuario = $2
+       AND tv.documento_id = $3
+       AND tv.r_cod = $4
+       AND tv.r_serie = $5
+       AND tv.r_numero = $6
+       AND tv.elemento = $7
+  `;
 
   const result = await pool.query(query, [
     periodo,
@@ -92,6 +111,7 @@ const obtenerOperaciones = async ({
     let query = `
       SELECT ${columnasVentaTransDesde('tv')},
              ruta.nombre_ruta,
+             punto_destino.telefono AS punto_venta_dest_telefono,
              rdi.estado AS rdi_estado,
              rdi.ticket AS rdi_ticket
         FROM mve_transventa tv
@@ -105,6 +125,7 @@ const obtenerOperaciones = async ({
           ON ruta.ruta_id_usuario = tv.id_usuario
          AND ruta.ruta_documento_id = tv.documento_id
          AND ruta.ruta_id_ruta = tv.id_ruta
+        ${joinPuntoVentaDestino}
         LEFT JOIN public.mve_rdi_sunat rdi
           ON rdi.id_usuario = tv.id_usuario
          AND rdi.documento_id = tv.documento_id
@@ -176,17 +197,19 @@ const obtenerDestinosPeriodo = async ({ periodo, id_anfitrion, documento_id, idP
 // Una operacion por clave, con el nombre de su ruta.
 const obtenerOperacion = async ({ periodo, id_anfitrion, documento_id, cod, serie, num, elem }) => {
   const query = `
-      SELECT ${columnasVentaTrans},
-             ruta.nombre_ruta
-        FROM mve_transventa
+      SELECT ${columnasVentaTransDesde('tv')},
+             ruta.nombre_ruta,
+             punto_destino.telefono AS punto_venta_dest_telefono
+        FROM mve_transventa tv
         ${joinNombreRuta}
-       WHERE periodo = $1
-         AND id_usuario = $2
-         AND documento_id = $3
-         AND r_cod = $4
-         AND r_serie = $5
-         AND r_numero = $6
-         AND elemento = $7
+        ${joinPuntoVentaDestino}
+       WHERE tv.periodo = $1
+         AND tv.id_usuario = $2
+         AND tv.documento_id = $3
+         AND tv.r_cod = $4
+         AND tv.r_serie = $5
+         AND tv.r_numero = $6
+         AND tv.elemento = $7
     `;
 
   const result = await pool.query(query, [
