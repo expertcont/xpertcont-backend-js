@@ -2,6 +2,34 @@ const pool = require('../db');
 const {devuelveCadenaNull,devuelveNumero, convertirFechaString, convertirFechaStringComplete, corregirTCPEN, corregirMontoNotaCredito} = require('../utils/libreria.utils');
 const fetch = require('node-fetch');
 
+const tipoMovimientoSql = `
+CASE
+      WHEN mst_movimiento.cod IN ('IA', 'SA') AND (
+        mst_movimiento_motivo.sa_trasl = '1' OR motivo_salida.sa_trasl = '1'
+      ) THEN 'traslado'
+      WHEN mst_movimiento.cod = 'IA' THEN 'entrada'
+      WHEN mst_movimiento.cod = 'SA' THEN 'salida'
+    END
+`;
+
+const movimientosConMotivoSql = `
+FROM mst_movimiento LEFT JOIN mst_movimiento_motivo
+    ON (mst_movimiento.cod = mst_movimiento_motivo.cod and
+        mst_movimiento.id_motivo = mst_movimiento_motivo.id_motivo )
+    LEFT JOIN mst_movimiento AS salida_traslado
+      ON mst_movimiento.cod = 'IA'
+      AND mst_movimiento.r_cod = 'SA'
+      AND salida_traslado.periodo = mst_movimiento.periodo
+      AND salida_traslado.id_usuario = mst_movimiento.id_usuario
+      AND salida_traslado.documento_id = mst_movimiento.documento_id
+      AND salida_traslado.cod = mst_movimiento.r_cod
+      AND salida_traslado.serie = mst_movimiento.r_serie
+      AND salida_traslado.numero = mst_movimiento.r_numero
+    LEFT JOIN mst_movimiento_motivo AS motivo_salida
+      ON motivo_salida.cod = salida_traslado.cod
+      AND motivo_salida.id_motivo = salida_traslado.id_motivo
+`;
+
 const obtenerRegistroTodos = async (req, res, next) => {
   const { periodo, id_anfitrion, documento_id, dia } = req.params;
   //console.log(periodo, id_anfitrion, documento_id, dia);
@@ -12,13 +40,7 @@ const obtenerRegistroTodos = async (req, res, next) => {
   const columnas = `
     CAST(mst_movimiento.fecha_emision AS VARCHAR(50)) AS fecha_emision,
     mst_movimiento_motivo.nombre,
-    CASE
-      WHEN mst_movimiento.cod IN ('IA', 'SA') AND (
-        mst_movimiento_motivo.sa_trasl = '1' OR motivo_salida.sa_trasl = '1'
-      ) THEN 'traslado'
-      WHEN mst_movimiento.cod = 'IA' THEN 'entrada'
-      WHEN mst_movimiento.cod = 'SA' THEN 'salida'
-    END AS tipo_movimiento,
+    ${tipoMovimientoSql} AS tipo_movimiento,
     detalle.detalle_cantidad,
     COALESCE(detalle.detalle_resumen, '[]'::jsonb) AS detalle_resumen,
     (mst_movimiento.cod || '-' ||
@@ -44,21 +66,7 @@ const obtenerRegistroTodos = async (req, res, next) => {
 
   let query = `
     SELECT ${columnas}
-    FROM mst_movimiento LEFT JOIN mst_movimiento_motivo
-    ON (mst_movimiento.cod = mst_movimiento_motivo.cod and
-        mst_movimiento.id_motivo = mst_movimiento_motivo.id_motivo )
-    LEFT JOIN mst_movimiento AS salida_traslado
-      ON mst_movimiento.cod = 'IA'
-      AND mst_movimiento.r_cod = 'SA'
-      AND salida_traslado.periodo = mst_movimiento.periodo
-      AND salida_traslado.id_usuario = mst_movimiento.id_usuario
-      AND salida_traslado.documento_id = mst_movimiento.documento_id
-      AND salida_traslado.cod = mst_movimiento.r_cod
-      AND salida_traslado.serie = mst_movimiento.r_serie
-      AND salida_traslado.numero = mst_movimiento.r_numero
-    LEFT JOIN mst_movimiento_motivo AS motivo_salida
-      ON motivo_salida.cod = salida_traslado.cod
-      AND motivo_salida.id_motivo = salida_traslado.id_motivo
+    ${movimientosConMotivoSql}
     LEFT JOIN LATERAL (
       SELECT COUNT(*)::integer AS detalle_cantidad,
         JSONB_AGG(JSONB_BUILD_OBJECT(
@@ -199,6 +207,58 @@ const obtenerInventario = async (req, res, next) => {
     res.json(rows);
   } catch (error) {
     console.error("Error en obtenerInventario:", error.message);
+    next(error);
+  }
+};
+
+const obtenerResumenStocks = async (req, res, next) => {
+  const { periodo, id_anfitrion, documento_id, corte } = req.params;
+  const fecha = new Date(`${corte}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(corte) || !Number.isFinite(fecha.getTime())
+    || fecha.toISOString().slice(0, 10) !== corte || corte.slice(0, 7) !== periodo) {
+    return res.status(400).json({ message: 'El corte debe ser una fecha válida del período.' });
+  }
+
+  try {
+    const parametros = [periodo, id_anfitrion, documento_id, corte];
+    const [inventario, movimientos] = await Promise.all([
+      pool.query(`
+        SELECT f.id_producto, f.nombre_producto, f.cont_und, f.id_almacen,
+          COALESCE(a.nombre, f.id_almacen::text) AS almacen,
+          COALESCE(f.saldo_inicial, 0) + COALESCE(f.ingresos, 0) - COALESCE(f.egresos, 0) AS saldo,
+          p.stock_minimo
+        FROM fst_inventario_avanzado_fecha($1, $2, $3, '', '', $4::date) f
+        LEFT JOIN mst_producto p ON p.id_usuario = $2 AND p.documento_id = $3 AND p.id_producto = f.id_producto
+        LEFT JOIN mst_almacen a ON a.id_usuario = $2 AND a.documento_id = $3 AND a.id_almacen = f.id_almacen
+        ORDER BY f.nombre_producto, f.id_almacen
+      `, parametros),
+      pool.query(`
+        WITH movimientos AS (
+          SELECT mst_movimiento.fecha_emision::date AS fecha,
+            CONCAT_WS('-', mst_movimiento.cod, mst_movimiento.serie, mst_movimiento.numero) AS comprobante,
+            mst_movimiento_motivo.nombre AS motivo, a.nombre AS almacen,
+            ${tipoMovimientoSql} AS tipo
+          ${movimientosConMotivoSql}
+          LEFT JOIN mst_almacen a ON a.id_usuario = mst_movimiento.id_usuario
+            AND a.documento_id = mst_movimiento.documento_id AND a.id_almacen = mst_movimiento.id_almacen
+          WHERE mst_movimiento.periodo = $1 AND mst_movimiento.id_usuario = $2 AND mst_movimiento.documento_id = $3
+            AND mst_movimiento.fecha_emision < $4::date + 1
+            AND mst_movimiento.r_cod <> 'MV' AND mst_movimiento.registrado = 1
+        )
+        SELECT
+          (SELECT COALESCE(json_agg(serie ORDER BY serie.dia), '[]'::json) FROM (
+            SELECT EXTRACT(DAY FROM fecha)::int AS dia,
+              COUNT(*) FILTER (WHERE tipo = 'entrada')::int AS entradas,
+              COUNT(*) FILTER (WHERE tipo = 'salida')::int AS salidas
+            FROM movimientos GROUP BY fecha
+          ) serie) AS serie,
+          (SELECT COALESCE(json_agg(recientes ORDER BY recientes.fecha DESC, recientes.comprobante DESC), '[]'::json) FROM (
+            SELECT * FROM movimientos ORDER BY fecha DESC, comprobante DESC LIMIT 8
+          ) recientes) AS recientes
+      `, parametros),
+    ]);
+    res.json({ inventario: inventario.rows, ...movimientos.rows[0] });
+  } catch (error) {
     next(error);
   }
 };
@@ -1001,6 +1061,7 @@ module.exports = {
     obtenerRegistroTodos,
     obtenerMotivos, //Motivos de movimientos Almacen
     obtenerInventario, //New Reporte ;)
+    obtenerResumenStocks,
     obtenerKardex, //New reporte ;)
     obtenerRegistro,
     crearRegistro,
