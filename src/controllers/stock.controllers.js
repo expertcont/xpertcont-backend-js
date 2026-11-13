@@ -12,6 +12,15 @@ const obtenerRegistroTodos = async (req, res, next) => {
   const columnas = `
     CAST(mst_movimiento.fecha_emision AS VARCHAR(50)) AS fecha_emision,
     mst_movimiento_motivo.nombre,
+    CASE
+      WHEN mst_movimiento.cod IN ('IA', 'SA') AND (
+        mst_movimiento_motivo.sa_trasl = '1' OR motivo_salida.sa_trasl = '1'
+      ) THEN 'traslado'
+      WHEN mst_movimiento.cod = 'IA' THEN 'entrada'
+      WHEN mst_movimiento.cod = 'SA' THEN 'salida'
+    END AS tipo_movimiento,
+    detalle.detalle_cantidad,
+    COALESCE(detalle.detalle_resumen, '[]'::jsonb) AS detalle_resumen,
     (mst_movimiento.cod || '-' ||
       mst_movimiento.serie || '-' ||
       mst_movimiento.numero)::VARCHAR(50) AS comprobante,
@@ -38,6 +47,36 @@ const obtenerRegistroTodos = async (req, res, next) => {
     FROM mst_movimiento LEFT JOIN mst_movimiento_motivo
     ON (mst_movimiento.cod = mst_movimiento_motivo.cod and
         mst_movimiento.id_motivo = mst_movimiento_motivo.id_motivo )
+    LEFT JOIN mst_movimiento AS salida_traslado
+      ON mst_movimiento.cod = 'IA'
+      AND mst_movimiento.r_cod = 'SA'
+      AND salida_traslado.periodo = mst_movimiento.periodo
+      AND salida_traslado.id_usuario = mst_movimiento.id_usuario
+      AND salida_traslado.documento_id = mst_movimiento.documento_id
+      AND salida_traslado.cod = mst_movimiento.r_cod
+      AND salida_traslado.serie = mst_movimiento.r_serie
+      AND salida_traslado.numero = mst_movimiento.r_numero
+    LEFT JOIN mst_movimiento_motivo AS motivo_salida
+      ON motivo_salida.cod = salida_traslado.cod
+      AND motivo_salida.id_motivo = salida_traslado.id_motivo
+    LEFT JOIN LATERAL (
+      SELECT COUNT(*)::integer AS detalle_cantidad,
+        JSONB_AGG(JSONB_BUILD_OBJECT(
+          'descripcion', items.descripcion,
+          'cantidad', items.cantidad
+        ) ORDER BY items.posicion) FILTER (WHERE items.posicion <= 2) AS detalle_resumen
+      FROM (
+        SELECT d.descripcion, COALESCE(d.ingreso, 0) + COALESCE(d.egreso, 0) AS cantidad,
+          ROW_NUMBER() OVER (ORDER BY d.item) AS posicion
+        FROM mst_movimientodet d
+        WHERE d.periodo = mst_movimiento.periodo
+          AND d.id_usuario = mst_movimiento.id_usuario
+          AND d.documento_id = mst_movimiento.documento_id
+          AND d.cod = mst_movimiento.cod
+          AND d.serie = mst_movimiento.serie
+          AND d.numero = mst_movimiento.numero
+      ) AS items
+    ) AS detalle ON TRUE
     WHERE mst_movimiento.periodo = $1
       AND mst_movimiento.id_usuario = $2
       AND mst_movimiento.documento_id = $3
@@ -892,6 +931,12 @@ const generarSaldosIniciales = async (req, res, next) => {
 
 const obtenerTotalUnidadesStocks = async (req, res) => {
   const { periodo, id_anfitrion, documento_id, dia } = req.params;
+  const comprobantes = req.method === 'POST' ? req.body?.comprobantes : null;
+
+  if (req.method === 'POST' && (!Array.isArray(comprobantes)
+    || comprobantes.some((comprobante) => typeof comprobante !== 'string' || !comprobante.trim()))) {
+    return res.status(400).json({ success: false, message: 'Envía una lista de comprobantes válida.' });
+  }
 
   if (!periodo || !id_anfitrion || !documento_id || dia === undefined) {
     return res.status(400).json({
@@ -912,26 +957,28 @@ const obtenerTotalUnidadesStocks = async (req, res) => {
             END)::varchar AS emision
       FROM (
         SELECT 
-          descripcion, 
+          MAX(descripcion) AS descripcion,
           id_producto,
           cont_und,
           sum(precio_neto)::numeric(14,2) AS precio_neto,
-          sum(ingreso)::numeric(14,2) AS ingreso,
-          sum(egreso)::numeric(14,2) AS egreso
+          CASE WHEN $6::text[] IS NULL THEN sum(ingreso)::numeric(14,2) ELSE sum(ingreso) END AS ingreso,
+          CASE WHEN $6::text[] IS NULL THEN sum(egreso)::numeric(14,2) ELSE sum(egreso) END AS egreso
         FROM mst_movimientodet
         WHERE periodo = $1
           AND id_usuario = $2
           AND documento_id = $3
-          AND ($4::date IS NULL OR r_fecemi = $4::date)
+          AND ($4::date IS NULL OR
+            (CASE WHEN $6::text[] IS NULL THEN r_fecemi ELSE fecha_emision END) = $4::date)
+          AND ($6::text[] IS NULL OR (cod || '-' || serie || '-' || numero) = ANY($6::text[]))
           AND registrado = 1
-        GROUP BY descripcion, 
+        GROUP BY CASE WHEN $6::text[] IS NULL THEN descripcion END,
               id_producto,
               cont_und
       ) AS consulta
       ORDER BY descripcion
     `;
 
-    const params = [periodo, id_anfitrion, documento_id, fechaFiltro, dia];
+    const params = [periodo, id_anfitrion, documento_id, fechaFiltro, dia, comprobantes ?? null];
 
     const ventaResult = await pool.query(query, params);
 

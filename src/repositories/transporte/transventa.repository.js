@@ -73,6 +73,7 @@ const obtenerOperacionCreada = async ({
 }) => {
   const query = `
     SELECT ${columnasVentaTransDesde('tv')},
+           punto_destino.nombre AS punto_venta_dest_nombre,
            punto_destino.telefono AS punto_venta_dest_telefono
       FROM mve_transventa tv
       ${joinPuntoVentaDestino}
@@ -111,6 +112,7 @@ const obtenerOperaciones = async ({
     let query = `
       SELECT ${columnasVentaTransDesde('tv')},
              ruta.nombre_ruta,
+             punto_destino.nombre AS punto_venta_dest_nombre,
              punto_destino.telefono AS punto_venta_dest_telefono,
              rdi.estado AS rdi_estado,
              rdi.ticket AS rdi_ticket
@@ -199,6 +201,7 @@ const obtenerOperacion = async ({ periodo, id_anfitrion, documento_id, cod, seri
   const query = `
       SELECT ${columnasVentaTransDesde('tv')},
              ruta.nombre_ruta,
+             punto_destino.nombre AS punto_venta_dest_nombre,
              punto_destino.telefono AS punto_venta_dest_telefono
         FROM mve_transventa tv
         ${joinNombreRuta}

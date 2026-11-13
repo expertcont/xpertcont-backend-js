@@ -8,6 +8,7 @@ router.get('/ad_stockmotivo/:cod', obtenerMotivos);//
 router.get('/ad_stockinventario/:periodo/:id_anfitrion/:documento_id/:dia', obtenerInventario);//
 router.get('/ad_stockkardex/:periodo/:id_anfitrion/:documento_id/:dia/:id_producto/:id_almacen', obtenerKardex);// New
 router.get('/ad_stockunidades/:periodo/:id_anfitrion/:documento_id/:dia', obtenerTotalUnidadesStocks);//
+router.post('/ad_stockunidades/:periodo/:id_anfitrion/:documento_id/:dia', obtenerTotalUnidadesStocks);
 
 router.get('/ad_stock/:periodo/:id_anfitrion/:documento_id/:cod/:serie/:num', obtenerRegistro);
 router.post('/ad_stock/:periodo/:id_anfitrion/:documento_id', crearRegistro);
