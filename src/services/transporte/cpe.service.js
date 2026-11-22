@@ -10,7 +10,7 @@ const { leerRespuestaSunat, normalizarErrorSunatTransporte } = require('../../ut
 const { normalizarTexto } = require('../../utils/texto');
 const repository = require('../../repositories/transporte/cpe.repository');
 
-const API_CPE_URL = 'https://expertcont-api-sunat.up.railway.app/cpesunat';
+const API_CPE_URL = 'https://expertcont-api-sunat.up.railway.app/cpesunat/transporte';
 
 // El CDR se guarda recortado a 100 caracteres en mve_transventa.cdr_descripcion.
 // Este recorte es exclusivo de este modulo.
