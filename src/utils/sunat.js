@@ -23,13 +23,13 @@ const normalizarErrorSunatTransporte = (responseData, fallbackMessage = 'Error e
 
   const tituloPorNivel = {
     RECHAZADO: 'Comprobante rechazado',
-    PENDIENTE: 'CDR pendiente',
+    PENDIENTE: 'Envío por confirmar',
     ERROR: 'No se pudo enviar a SUNAT'
   };
 
   const mensajePorNivel = {
     RECHAZADO: 'SUNAT rechazo el comprobante. Revise el motivo antes de emitir otro.',
-    PENDIENTE: 'SUNAT recibio el comprobante, pero aun no entrega el CDR.',
+    PENDIENTE: 'No se pudo confirmar el resultado del envío. Consulte el estado para completar la operación.',
     ERROR: 'No pudimos procesar el comprobante con SUNAT.'
   };
 
@@ -37,7 +37,9 @@ const normalizarErrorSunatTransporte = (responseData, fallbackMessage = 'Error e
     success: false,
     estado: data.estado === true,
     nivel,
-    codigo: data.codigo || 'ERROR_SUNAT',
+    codigo: data.codigo || data.status_code || 'ERROR',
+    pendiente_detectado: data.pendiente_detectado === true,
+    puede_reenviar: data.puede_reenviar === true,
     titulo_usuario: data.titulo_usuario || tituloPorNivel[nivel] || tituloPorNivel.ERROR,
     mensaje_usuario: data.mensaje_usuario || mensajePorNivel[nivel] || mensajePorNivel.ERROR,
     respuesta_sunat_descripcion: descripcion,

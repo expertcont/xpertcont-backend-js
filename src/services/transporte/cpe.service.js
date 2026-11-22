@@ -22,8 +22,11 @@ const limitarCdrDescripcionTransporte = (valor) => normalizarTexto(valor).substr
 // OJO: el nombre es "genera" + "Json" (39 chars), exactamente como en el legacy.
 // No "corregirlo" a "generar": esto es una refactorizacion, no un renombrado.
 const generaJsonPrevioCPEexpertcontTransporte = async ({
-  periodo, idUsuario, documentoId, rCod, rSerie, rNumero, elemento,
+  periodo, idUsuario, documentoId, rCod, rSerie, rNumero, elemento, accionCdr = 'ENVIAR',
 }) => {
+  if (!['ENVIAR', 'CONSULTAR', 'REENVIAR'].includes(accionCdr)) {
+    const error = new Error('Acción CDR no válida'); error.statusCode = 400; throw error;
+  }
   const datos = await repository.obtenerDatosContabilidad({ idUsuario, documentoId });
 
   if (!datos) {
@@ -53,10 +56,11 @@ const generaJsonPrevioCPEexpertcontTransporte = async ({
     throw error;
   }
 
-  if (normalizarTexto(venta.r_vfirmado)) {
-    const error = new Error('La operacion ya tiene firma SUNAT registrada. Use las descargas del comprobante.');
+  if ((normalizarTexto(venta.r_vfirmado) || ['ACEPTADO', 'RECHAZADO'].includes(venta.cdr_nivel))
+      && String(venta.cdr_pendiente) !== '1') {
+    const error = new Error('La operación ya tiene un resultado definitivo de SUNAT. Revise el resultado del comprobante.');
     error.statusCode = 409;
-    error.nivel = 'ACEPTADO';
+    error.nivel = venta.cdr_nivel || 'ACEPTADO';
     throw error;
   }
 
@@ -106,6 +110,7 @@ const generaJsonPrevioCPEexpertcontTransporte = async ({
       cliente_direccion: venta.cliente_direccion_fact || venta.cliente_direccion || '',
     },
     venta: {
+      accion_cdr: accionCdr,
       codigo: venta.r_cod_ref || venta.r_cod,
       serie: venta.r_serie_ref || venta.r_serie,
       numero: venta.r_numero_ref || venta.r_numero,
@@ -148,7 +153,7 @@ const generaJsonPrevioCPEexpertcontTransporte = async ({
 };
 
 const generarCPEexpertcontTransporte = async (datosEntrada) => {
-  const { periodo, idUsuario, documentoId, rCod, rSerie, rNumero, elemento, ctrlModUs } = datosEntrada;
+  const { periodo, idUsuario, documentoId, rCod, rSerie, rNumero, elemento, ctrlModUs, accionCdr = 'ENVIAR' } = datosEntrada;
 
   try {
     const jsonString = await generaJsonPrevioCPEexpertcontTransporte({
@@ -158,7 +163,8 @@ const generarCPEexpertcontTransporte = async (datosEntrada) => {
       rCod,
       rSerie,
       rNumero,
-      elemento
+      elemento,
+      accionCdr
     });
 
     const strUrlApi = API_CPE_URL;
@@ -173,6 +179,10 @@ const generarCPEexpertcontTransporte = async (datosEntrada) => {
 
     if (!apiResponse.ok) {
       const errorNormalizado = normalizarErrorSunatTransporte(responseData);
+      // Otra solicitud esta trabajando: no sobrescribir su resultado local.
+      if (errorNormalizado.codigo === 'EN_PROCESO') {
+        return { status: apiResponse.status, body: errorNormalizado };
+      }
       const anularDocumento = errorNormalizado.nivel === 'RECHAZADO'
         && errorNormalizado.consumio_correlativo === true;
       await repository.actualizarCdrDescripcionSunat({
@@ -225,7 +235,7 @@ const generarCPEexpertcontTransporte = async (datosEntrada) => {
         elemento,
         // el service desestructura la respuesta como codigo_hash; el repository
         // lo llama codigoHash
-        codigoHash: codigo_hash,
+        codigoHash: nivel === 'ACEPTADO' ? codigo_hash : null,
         cdrCodigo: codigo,
         cdrDescripcion: limitarCdrDescripcionTransporte(respuesta_sunat_descripcion),
         cdrNivel: nivel,
@@ -246,13 +256,15 @@ const generarCPEexpertcontTransporte = async (datosEntrada) => {
       consumio_correlativo: consumioCorrelativo,
       permite_reintento: permiteReintento ?? true,
       cdr_pendiente,
-      titulo_usuario: nivel === 'ACEPTADO' ? 'Comprobante aceptado' : undefined,
-      mensaje_usuario: nivel === 'ACEPTADO' ? 'Comprobante aceptado por SUNAT.' : respuesta_sunat_descripcion,
+      pendiente_detectado: dataSunat.pendiente_detectado,
+      puede_reenviar: dataSunat.puede_reenviar === true,
+      titulo_usuario: dataSunat.titulo_usuario || (nivel === 'ACEPTADO' ? 'Comprobante aceptado' : nivel === 'PENDIENTE' ? 'Envío por confirmar' : undefined),
+      mensaje_usuario: dataSunat.mensaje_usuario || (nivel === 'ACEPTADO' ? 'Comprobante aceptado por SUNAT.' : respuesta_sunat_descripcion),
       respuesta_sunat_descripcion,
       ruta_xml,
       ruta_cdr,
       ruta_pdf,
-      codigo_hash
+      codigo_hash: nivel === 'ACEPTADO' ? codigo_hash : null
       }
     };
   } catch (error) {

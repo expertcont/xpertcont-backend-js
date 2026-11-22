@@ -54,6 +54,7 @@ const generarCPEexpertcontTransporte = async (req, res) => {
     rSerie: rSerieFinal,
     rNumero: rNumeroFinal,
     elemento: elementoFinal,
+    accionCdr: req.body.accion_cdr || 'ENVIAR',
     ctrlModUs: req.body.id_invitado || req.body.ctrl_mod_us || null,
   });
 
