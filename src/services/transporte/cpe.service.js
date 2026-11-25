@@ -10,7 +10,7 @@ const { leerRespuestaSunat, normalizarErrorSunatTransporte } = require('../../ut
 const { normalizarTexto } = require('../../utils/texto');
 const repository = require('../../repositories/transporte/cpe.repository');
 
-const API_CPE_URL = 'https://expertcont-api-sunat.up.railway.app/cpesunat/transporte';
+const API_CPE_URL = 'https://expertcont-api-sunat.up.railway.app/cpesunat';
 
 // El CDR se guarda recortado a 100 caracteres en mve_transventa.cdr_descripcion.
 // Este recorte es exclusivo de este modulo.
@@ -31,6 +31,12 @@ const generaJsonPrevioCPEexpertcontTransporte = async ({
 }) => {
   if (!['ENVIAR', 'CONSULTAR', 'REENVIAR'].includes(accionCdr)) {
     const error = new Error('Acción CDR no válida'); error.statusCode = 400; throw error;
+  }
+  if (accionCdr === 'REENVIAR') {
+    const error = new Error('La API original consulta los comprobantes pendientes. No permite forzar un nuevo envío desde esta operación.');
+    error.statusCode = 409;
+    error.nivel = 'PENDIENTE';
+    throw error;
   }
   const datos = await repository.obtenerDatosContabilidad({ idUsuario, documentoId });
 
@@ -116,7 +122,6 @@ const generaJsonPrevioCPEexpertcontTransporte = async ({
       cliente_direccion: venta.cliente_direccion_fact || venta.cliente_direccion || '',
     },
     venta: {
-      accion_cdr: accionCdr,
       codigo: venta.r_cod_ref || venta.r_cod,
       serie: venta.r_serie_ref || venta.r_serie,
       numero: venta.r_numero_ref || venta.r_numero,
@@ -181,7 +186,26 @@ const generarCPEexpertcontTransporte = async (datosEntrada) => {
         'Content-Type': 'application/json'
       }
     });
-    const responseData = await leerRespuestaSunat(apiResponse);
+    let responseData = await leerRespuestaSunat(apiResponse);
+    const respuestaOriginal = responseData?.data || responseData;
+    // La consulta de CDR de la API original no incluye nivel ni codigo_hash.
+    // Adaptar ese contrato aqui, sin exigir cambios en la API compartida.
+    if (respuestaOriginal && !respuestaOriginal.nivel
+        && ['0', '1'].includes(respuestaOriginal.cdr_pendiente)
+        && typeof respuestaOriginal.estado === 'boolean'
+        && typeof respuestaOriginal.respuesta_sunat_descripcion === 'string') {
+      const pendiente = respuestaOriginal.cdr_pendiente === '1';
+      const recuperado = !pendiente && respuestaOriginal.estado === true;
+      responseData = {
+        ...respuestaOriginal,
+        nivel: pendiente ? 'PENDIENTE' : recuperado ? 'ACEPTADO' : 'ERROR',
+        codigo: respuestaOriginal.codigo || respuestaOriginal.status_code || 'ERROR',
+        consumioCorrelativo: recuperado,
+        permiteReintento: !recuperado,
+        puede_reenviar: false,
+        codigo_hash: null,
+      };
+    }
     const datosRespuesta = responseData?.data || responseData;
     // Algunos servidores antiguos devuelven {message} con HTTP 200. No es un CDR.
     // Conservar el error y no sobrescribir firma/estado de la encomienda.
