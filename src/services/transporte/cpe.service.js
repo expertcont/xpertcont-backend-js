@@ -15,6 +15,11 @@ const API_CPE_URL = 'https://expertcont-api-sunat.up.railway.app/cpesunat/transp
 // El CDR se guarda recortado a 100 caracteres en mve_transventa.cdr_descripcion.
 // Este recorte es exclusivo de este modulo.
 const limitarCdrDescripcionTransporte = (valor) => normalizarTexto(valor).substring(0, 100);
+// La columna heredada admite 10 caracteres; el cuerpo HTTP conserva el codigo completo.
+const codigoCdrTransporte = (valor) => {
+  const codigo = normalizarTexto(valor);
+  return codigo.match(/(?:^|\.)(\d{4})$/)?.[1] || codigo.substring(0, 10);
+};
 
 // Construye el JSON que se envia a la API SUNAT.
 // Acumula los errores con statusCode y nivel para que el catch final los
@@ -91,6 +96,7 @@ const generaJsonPrevioCPEexpertcontTransporte = async ({
 
   const jsonPayload = {
     empresa: {
+      rubro: 'TRANSPORTE',
       ruc: datos.documento_id,
       razon_social: datos.razon_social,
       nombre_comercial: datos.razon_social,
@@ -176,6 +182,16 @@ const generarCPEexpertcontTransporte = async (datosEntrada) => {
       }
     });
     const responseData = await leerRespuestaSunat(apiResponse);
+    const datosRespuesta = responseData?.data || responseData;
+    // Algunos servidores antiguos devuelven {message} con HTTP 200. No es un CDR.
+    // Conservar el error y no sobrescribir firma/estado de la encomienda.
+    if (apiResponse.ok && (typeof datosRespuesta?.estado !== 'boolean'
+        || !['ACEPTADO', 'RECHAZADO', 'PENDIENTE', 'ERROR'].includes(datosRespuesta?.nivel))) {
+      const errorApi = typeof responseData?.error === 'string'
+        ? { message: responseData.error } : responseData;
+      return { status: 502, body: normalizarErrorSunatTransporte(errorApi,
+        'La API de transporte devolvió una respuesta sin resultado SUNAT válido.') };
+    }
 
     if (!apiResponse.ok) {
       const errorNormalizado = normalizarErrorSunatTransporte(responseData);
@@ -193,7 +209,7 @@ const generarCPEexpertcontTransporte = async (datosEntrada) => {
         rSerie,
         rNumero,
         elemento,
-        cdrCodigo: errorNormalizado.codigo,
+        cdrCodigo: codigoCdrTransporte(errorNormalizado.codigo),
         cdrDescripcion: limitarCdrDescripcionTransporte(errorNormalizado.respuesta_sunat_descripcion),
         cdrNivel: errorNormalizado.nivel,
         cdrPendiente: errorNormalizado.cdr_pendiente,
@@ -236,7 +252,7 @@ const generarCPEexpertcontTransporte = async (datosEntrada) => {
         // el service desestructura la respuesta como codigo_hash; el repository
         // lo llama codigoHash
         codigoHash: nivel === 'ACEPTADO' ? codigo_hash : null,
-        cdrCodigo: codigo,
+        cdrCodigo: codigoCdrTransporte(codigo),
         cdrDescripcion: limitarCdrDescripcionTransporte(respuesta_sunat_descripcion),
         cdrNivel: nivel,
         cdrPendiente: cdr_pendiente,

@@ -19,7 +19,7 @@ const entrada={periodo:'2026',idUsuario:'1',documentoId:'20539579356',rCod:'01',
 test('pendiente permite consultar pese a firma antigua y no guarda hash como aceptacion',async()=>{
  const {service,payloads,actualizaciones}=preparar({status:200,body:{estado:true,nivel:'PENDIENTE',codigo:'0133',cdr_pendiente:'1',codigo_hash:'firma-no-confirmada'}},{r_vfirmado:'firma-antigua',cdr_pendiente:'1'});
  const result=await service.generarCPEexpertcontTransporte({...entrada,accionCdr:'CONSULTAR'});
- assert.equal(payloads[0].venta.accion_cdr,'CONSULTAR');assert.equal(actualizaciones[0].codigoHash,null);assert.equal(result.body.codigo_hash,null);
+ assert.equal(payloads[0].venta.accion_cdr,'CONSULTAR');assert.equal(payloads[0].empresa.rubro,'TRANSPORTE');assert.equal(actualizaciones[0].codigoHash,null);assert.equal(result.body.codigo_hash,null);
 });
 test('0127 atraviesa administrativo sin perder permiso de reenvio',async()=>{
  const {service,actualizaciones}=preparar({status:400,body:{estado:false,nivel:'PENDIENTE',codigo:'0127',cdr_pendiente:'1',puede_reenviar:true,pendiente_detectado:true}});
@@ -31,4 +31,20 @@ test('aceptacion recuperada guarda hash y nivel definitivo',async()=>{
 });
 test('comprobante con rechazo definitivo no vuelve a enviarse',async()=>{
  const {service,payloads}=preparar({status:200,body:{}},{cdr_nivel:'RECHAZADO',cdr_pendiente:'0'});const result=await service.generarCPEexpertcontTransporte(entrada);assert.equal(result.status,409);assert.equal(payloads.length,0);
+});
+
+test('error API con HTTP 200 conserva detalle y no modifica la encomienda',async()=>{
+ const {service,actualizaciones}=preparar({status:200,body:{message:'column estado does not exist'}});
+ const result=await service.generarCPEexpertcontTransporte(entrada);
+ assert.equal(result.status,502);assert.match(result.body.detalle_tecnico,/column estado/);assert.equal(actualizaciones.length,0);
+});
+test('respuesta vacia de API no se presenta como resultado SUNAT',async()=>{
+ const {service,actualizaciones}=preparar({status:200,body:{}});
+ const result=await service.generarCPEexpertcontTransporte(entrada);
+ assert.equal(result.status,502);assert.match(result.body.detalle_tecnico,/sin resultado SUNAT/);assert.equal(actualizaciones.length,0);
+});
+test('error SOAP conserva codigo completo en pantalla y codigo numerico en varchar heredado',async()=>{
+ const {service,actualizaciones}=preparar({status:400,body:{estado:false,nivel:'PENDIENTE',codigo:'soap-env:Client.0133',cdr_pendiente:'1',respuesta_sunat_descripcion:'Temporal'}});
+ const result=await service.generarCPEexpertcontTransporte(entrada);
+ assert.equal(actualizaciones[0].cdrCodigo,'0133');assert.equal(result.body.codigo,'soap-env:Client.0133');
 });
