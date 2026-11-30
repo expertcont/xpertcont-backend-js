@@ -28,6 +28,30 @@ function validarClave(key) {
   exigir(key.cod === '09' && /^\d{4}-(0[1-9]|1[0-2])$/.test(key.periodo) && /^[A-Za-z0-9]{1,5}$/.test(key.serie) && /^\d{1,22}$/.test(key.numero), 'Clave de guía remitente inválida.');
 }
 
+function filtroCompras(query) {
+  const periodo=texto(query.periodo);
+  exigir(periodo==='*' || /^\d{4}-(0[1-9]|1[0-2])$/.test(periodo),'Período de compras inválido.');
+  let tipo=texto(query.tipo_busqueda) || 'texto';
+  let buscar=campo(query.buscar,100,'Búsqueda',true);
+  let serie=texto(query.serie).toUpperCase(),numero=texto(query.numero);
+  if(tipo==='texto' && /^\d{11}$/.test(buscar)) tipo='ruc';
+  const combinado=tipo==='texto' && buscar.match(/^([A-Za-z0-9]{1,20})\s*-\s*(\d{1,30})$/);
+  if(combinado){tipo='comprobante';serie=combinado[1].toUpperCase();numero=combinado[2];}
+  exigir(['texto','ruc','proveedor','comprobante'].includes(tipo),'Selecciona un tipo de búsqueda válido.');
+  if(tipo==='ruc') exigir(/^\d{11}$/.test(buscar),'Ingresa el RUC del proveedor con 11 dígitos, sin espacios ni guiones.');
+  if(tipo==='proveedor') exigir(buscar.length>=2,'Escribe al menos dos letras del nombre del proveedor.');
+  if(tipo==='comprobante') exigir(/^[A-Z0-9]{1,20}$/.test(serie) && /^\d{1,30}$/.test(numero),'Ingresa la serie y el número por separado; por ejemplo F001 y 123.');
+  return {periodo,tipo,buscar,serie,numero};
+}
+
+// Misma visibilidad de períodos que SIRE Compras, sin modificar ese módulo.
+const periodoCompraVisible = `($3::text='*' OR p.periodo_origen=$3::text OR p.periodo_declaracion=$3::text
+  OR (p.estado_contador='PENDIENTE' AND p.periodo_declaracion<=$3::text))`;
+const coincidenciaCompra = `(($7::text='ruc' AND btrim(p.r_documento_id)=$4::text)
+  OR ($7::text='proveedor' AND strpos(lower(p.proveedor),lower($4::text))>0)
+  OR ($7::text='comprobante' AND upper(btrim(p.r_serie))=$5::text AND ltrim(btrim(p.r_numero),'0')=ltrim($6::text,'0'))
+  OR ($7::text='texto' AND ($4::text='' OR strpos(lower(concat_ws(' ',p.proveedor,p.r_documento_id,p.r_serie,p.r_numero,p.fecha_emision::text)),lower($4::text))>0)))`;
+
 function validarFormulario(body, hoy) {
   exigir(body && typeof body === 'object', 'Formulario inválido.');
   for (const key of ['fecha_emision', 'hora_emision', 'periodo', 'numero', 'cod', 'estado', 'vfirmado']) {
@@ -56,9 +80,12 @@ function validarFormulario(body, hoy) {
   exigir(new RegExp(cabecera.destinatario_tipo === '6' ? '^\\d{11}$' : '^\\d{8}$').test(cabecera.destinatario_ruc_dni), 'Documento del destinatario inválido.');
   cabecera.destinatario_razon_social = campo(body.destinatario_razon_social, 300, 'Nombre del destinatario');
   cabecera.glosa = campo(body.glosa, 500, 'Observaciones', true) || null;
-  exigir(Array.isArray(body.documentos) && body.documentos.length > 0 && body.documentos.length <= 100, 'Agrega entre 1 y 100 facturas.');
+  const esCompra = cabecera.guia_motivo_id === '02';
+  const documentosEntrada = body.documentos ?? [];
+  exigir(Array.isArray(documentosEntrada) && documentosEntrada.length <= 100, 'Se admiten hasta 100 facturas de sustento.');
+  exigir(!esCompra || documentosEntrada.length > 0, 'Para el motivo Compra agrega al menos una factura de proveedor.');
   const identities = new Set();
-  const documentos = body.documentos.map((raw, index) => {
+  const documentos = documentosEntrada.map((raw, index) => {
     const doc = { ...raw, doc_item: index + 1 };
     doc.prov_doc = campo(raw.prov_doc, 20, 'RUC del proveedor');
     exigir(/^\d{11}$/.test(doc.prov_doc), 'RUC del proveedor inválido.');
@@ -74,12 +101,13 @@ function validarFormulario(body, hoy) {
   exigir(Array.isArray(body.items) && body.items.length > 0 && body.items.length <= 1000, 'Agrega entre 1 y 1000 ítems.');
   let pesoTotal = 0n;
   const items = body.items.map((raw, index) => {
-    exigir(Number.isInteger(Number(raw.doc_item)) && Number(raw.doc_item) >= 1 && Number(raw.doc_item) <= documentos.length, `Ítem ${index + 1}: selecciona su factura.`);
+    const docItem = raw.doc_item === null || raw.doc_item === undefined || raw.doc_item === '' ? null : Number(raw.doc_item);
+    exigir(docItem === null ? !esCompra : Number.isInteger(docItem) && docItem >= 1 && docItem <= documentos.length, `Ítem ${index + 1}: selecciona su factura.`);
     const cantidad = decimal(raw.cantidad, 2, `Cantidad del ítem ${index + 1}`);
     const peso = decimal(raw.peso, 3, `Peso del ítem ${index + 1}`);
     pesoTotal += peso.scaled;
     return {
-      item: index + 1, doc_item: Number(raw.doc_item), cantidad: cantidad.value, peso: peso.value,
+      item: index + 1, doc_item: docItem, cantidad: cantidad.value, peso: peso.value,
       descripcion: campo(raw.descripcion, 500, 'Descripción del ítem'),
       id_producto: campo(raw.id_producto, 50, 'Producto', true) || null,
       cont_und: campo(raw.cont_und, 10, 'Unidad'),
@@ -118,9 +146,10 @@ function crearServicio(pool) {
       concat_ws('-',g.cod,g.serie,g.numero) AS gre,
       g.fecha_emision::text,g.fecha_traslado::text,g.destinatario_ruc_dni,g.destinatario_razon_social,
       g.glosa,g.vfirmado,concat_ws('-',g.ref_cod,g.ref_serie,g.ref_numero) AS ref_venta,
-      ${extended ? `CASE WHEN EXISTS (SELECT 1 FROM mve_gre_doc d WHERE
-        (d.id_usuario,d.documento_id,d.periodo,d.cod,d.serie,d.numero)=(g.id_usuario,g.documento_id,g.periodo,g.cod,g.serie,g.numero)) THEN 'COMPRAS'
-        WHEN g.ref_cod IS NOT NULL THEN 'VENTAS' ELSE 'OTRAS' END` : "CASE WHEN g.ref_cod IS NOT NULL THEN 'VENTAS' ELSE 'OTRAS' END"} AS origen,
+      g.guia_motivo_id,
+      CASE WHEN NULLIF(btrim(concat_ws('',g.ref_cod,g.ref_serie,g.ref_numero)),'') IS NOT NULL THEN 'VENTAS'
+        ${extended ? "WHEN e.estado IS NOT NULL THEN CASE WHEN g.guia_motivo_id='02' THEN 'COMPRAS' ELSE 'COMERCIAL' END" : ''}
+        ELSE 'OTRAS' END AS origen,
       ${extended ? 'e.estado' : 'NULL::text'} AS estado
       FROM mve_gre g ${extended ? `LEFT JOIN mve_gre_envio e ON
       (e.id_usuario,e.documento_id,e.periodo,e.cod,e.serie,e.numero)=(g.id_usuario,g.documento_id,g.periodo,g.cod,g.serie,g.numero)` : ''}
@@ -146,9 +175,10 @@ function crearServicio(pool) {
       guia.envio = (await db.query(`SELECT estado,ticket,codigo_respuesta,mensaje_respuesta,enviado_en,respondido_en,
         xml_firmado IS NOT NULL AS tiene_xml FROM mve_gre_envio WHERE ${keyWhere}`, values)).rows[0] || null;
     }
-    guia.origen = guia.documentos.length ? 'COMPRAS' : guia.ref_cod ? 'VENTAS' : 'OTRAS';
+    const vinculadaVenta = Boolean(texto(guia.ref_cod) || texto(guia.ref_serie) || texto(guia.ref_numero));
+    guia.origen = vinculadaVenta ? 'VENTAS' : guia.envio ? (guia.guia_motivo_id === '02' ? 'COMPRAS' : 'COMERCIAL') : 'OTRAS';
     guia.estado = guia.envio?.estado || null;
-    guia.editable = guia.origen === 'COMPRAS' && guia.estado === 'PENDIENTE' && !guia.vfirmado && !guia.envio?.ticket && !guia.envio?.tiene_xml;
+    guia.editable = !vinculadaVenta && Boolean(guia.envio) && guia.estado === 'PENDIENTE' && !guia.vfirmado && !guia.envio?.ticket && !guia.envio?.tiene_xml;
     return guia;
   }
   async function catalogos(ctx) {
@@ -163,25 +193,48 @@ function crearServicio(pool) {
     const productos = (await pool.query(`SELECT id_producto,nombre,descripcion,cont_und FROM mst_producto
       WHERE id_usuario=$1 AND documento_id=$2 ORDER BY nombre`, [ctx.usuario,productoDocumento])).rows;
     const fecha = (await pool.query("SELECT (now() AT TIME ZONE 'America/Lima')::date::text AS fecha")).rows[0].fecha;
-    return { unidades, ubigeos, motivos, series, productos, fecha, compras_disponibles: await extensiones(),
+    const guiasDisponibles = await extensiones();
+    return { unidades, ubigeos, motivos, series, productos, fecha, guias_disponibles: guiasDisponibles, compras_disponibles: guiasDisponibles,
       aviso: motivos.length ? null : 'Falta configurar el catálogo de motivos GRE en la base de datos.' };
   }
   async function compras(ctx, query) {
     await acceso(ctx);
-    exigir(/^\d{4}-(0[1-9]|1[0-2])$/.test(query.periodo), 'Período de compras inválido.');
-    const buscar = campo(query.buscar, 100, 'Búsqueda', true);
+    const filtro=filtroCompras(query);
+    const values=[ctx.usuario,ctx.empresa,filtro.periodo,filtro.buscar,filtro.serie,filtro.numero,filtro.tipo];
     const extended = await extensiones();
-    return (await pool.query(`SELECT p.periodo AS sire_periodo,p.r_documento_id AS prov_doc,p.r_cod AS doc_cod,
+    const filas=(await pool.query(`SELECT p.periodo AS sire_periodo,p.periodo_origen,p.periodo_declaracion,
+      p.r_documento_id AS prov_doc,p.r_cod AS doc_cod,
       p.r_serie AS doc_serie,p.r_numero AS doc_numero,p.tipo_doc_proveedor AS prov_tipo_doc,p.proveedor AS prov_razon_social,
       p.fecha_emision::text,p.moneda,p.total,p.car_sunat,'SIRE' AS origen_dato,
+      count(*) OVER()::integer AS total_coincidencias,
       ${extended ? `(SELECT string_agg(DISTINCT d.serie||'-'||d.numero, ', ') FROM mve_gre_doc d JOIN mve_gre_envio e
       USING(id_usuario,documento_id,periodo,cod,serie,numero) WHERE d.id_usuario=p.id_usuario AND d.documento_id=p.documento_id
       AND d.prov_doc=p.r_documento_id AND d.doc_cod=p.r_cod AND d.doc_serie=p.r_serie AND d.doc_numero=p.r_numero
       AND e.estado<>'ANULADA')` : 'NULL::text'} AS otras_guias
-      FROM mco_sire_propuesta p WHERE p.id_usuario=$1 AND p.documento_id=$2 AND p.periodo=$3
+      FROM mco_sire_propuesta p WHERE p.id_usuario=$1 AND p.documento_id=$2 AND ${periodoCompraVisible}
       AND p.r_cod='01' AND p.estado_contador<>'EXCLUIDO'
-      AND ($4='' OR concat_ws(' ',p.proveedor,p.r_documento_id,p.r_serie,p.r_numero,p.fecha_emision::text) ILIKE '%'||$4||'%')
-      ORDER BY p.fecha_emision DESC,p.proveedor,p.r_serie,p.r_numero LIMIT 100`, [ctx.usuario,ctx.empresa,query.periodo,buscar])).rows;
+      AND ${coincidenciaCompra}
+      ORDER BY p.fecha_emision DESC,p.proveedor,p.r_serie,p.r_numero,p.periodo LIMIT 100`,values)).rows;
+    const data=filas.map(({total_coincidencias,...doc})=>doc);
+    if(String(query.incluir_resumen)!=='1') return data; // Compatibilidad con el primer panel.
+    const resumen=(await pool.query(`SELECT
+      count(*) FILTER(WHERE ${periodoCompraVisible})::integer AS comprobantes_cargados,
+      count(*) FILTER(WHERE ${periodoCompraVisible} AND p.r_cod='01' AND p.estado_contador<>'EXCLUIDO')::integer AS facturas_disponibles,
+      count(*) FILTER(WHERE ${periodoCompraVisible} AND p.r_cod='01' AND p.estado_contador='EXCLUIDO')::integer AS facturas_excluidas,
+      COALESCE(array_agg(DISTINCT p.periodo_origen) FILTER(WHERE NOT COALESCE(${periodoCompraVisible},false)
+        AND p.r_cod='01' AND p.estado_contador<>'EXCLUIDO' AND ${coincidenciaCompra}),ARRAY[]::varchar[]) AS periodos_con_coincidencias
+      FROM mco_sire_propuesta p WHERE p.id_usuario=$1 AND p.documento_id=$2`,values)).rows[0];
+    let pendientes=0;
+    const propuestaDisponible=(await pool.query("SELECT to_regclass('public.mco_sire_propuesta_datos') IS NOT NULL AS disponible")).rows[0].disponible;
+    if(propuestaDisponible) pendientes=Number((await pool.query(`SELECT count(*)::integer AS cantidad FROM mco_sire_propuesta_datos
+      WHERE id_usuario=$1 AND documento_id=$2 AND ($3::text='*' OR periodo=$3::text)
+      AND estado_normalizacion='PENDIENTE_CONCILIACION' AND cantidad_registros>0`,values.slice(0,3))).rows[0].cantidad);
+    const total=Number(filas[0]?.total_coincidencias || data.length);
+    const diagnostico=data.length ? 'ENCONTRADAS' : pendientes ? 'CONCILIACION_PENDIENTE'
+      : resumen.periodos_con_coincidencias.length ? 'OTRO_PERIODO' : !Number(resumen.comprobantes_cargados) ? 'SIN_COMPRAS_CARGADAS'
+      : !Number(resumen.facturas_disponibles) ? 'SIN_FACTURAS_DISPONIBLES' : 'SIN_COINCIDENCIAS';
+    return {data,meta:{...resumen,periodo:filtro.periodo,tipo_busqueda:filtro.tipo,total,limite:100,truncado:total>100,
+      cargas_pendientes_conciliacion:pendientes,diagnostico}};
   }
   async function snapshot(db, ctx, documentos, anteriores = []) {
     const result = [];
@@ -216,7 +269,7 @@ function crearServicio(pool) {
     try {
       await db.query('BEGIN');
       await acceso(ctx, db);
-      exigir(await extensiones(db), 'Falta aplicar el esquema GRE de compras.', 503);
+      exigir(await extensiones(db), 'Falta aplicar el esquema GRE comercial.', 503);
       const reloj = (await db.query("SELECT (now() AT TIME ZONE 'America/Lima')::date::text AS fecha,(now() AT TIME ZONE 'America/Lima')::time::text AS hora,now()::text AS control")).rows[0];
       let anterior;
       if (key) {
@@ -224,7 +277,7 @@ function crearServicio(pool) {
         await db.query(`SELECT numero FROM mve_gre WHERE ${keyWhere} FOR UPDATE`, keyValues(ctx,key));
         await db.query(`SELECT estado FROM mve_gre_envio WHERE ${keyWhere} FOR UPDATE`, keyValues(ctx,key));
         anterior = await detalle(ctx,key,db,false);
-        exigir(anterior.editable, 'Solo se pueden editar compras pendientes sin envío.', 409);
+        exigir(anterior.editable, 'Solo se pueden editar guías comerciales adicionales pendientes sin envío.', 409);
         exigir(body.version === anterior.version, 'La guía cambió. Cierra y vuelve a abrirla antes de guardar.', 409);
       }
       const form = validarFormulario(body, anterior?.fecha_emision || reloj.fecha);
@@ -290,7 +343,7 @@ function crearServicio(pool) {
       await db.query(`SELECT numero FROM mve_gre WHERE ${keyWhere} FOR UPDATE`,keyValues(ctx,key));
       await db.query(`SELECT estado FROM mve_gre_envio WHERE ${keyWhere} FOR UPDATE`,keyValues(ctx,key));
       const guia = await detalle(ctx,key,db,false);
-      exigir(guia.editable,'Solo se pueden anular localmente compras pendientes sin envío.',409);
+      exigir(guia.editable,'Solo se pueden anular localmente guías comerciales adicionales pendientes sin envío.',409);
       exigir(version === guia.version,'La guía cambió. Vuelve a consultarla.',409);
       await db.query(`UPDATE mve_gre_envio SET estado='ANULADA' WHERE ${keyWhere}`,keyValues(ctx,key));
       await db.query(`UPDATE mve_gre SET ctrl_mod=now(),ctrl_mod_us=$7 WHERE ${keyWhere}`,[...keyValues(ctx,key),ctx.actor]);
@@ -301,4 +354,4 @@ function crearServicio(pool) {
   }
   return {listado,detalle,catalogos,compras,guardar,anular};
 }
-module.exports = {crearServicio,validarFormulario,decimal,errorHttp};
+module.exports = {crearServicio,validarFormulario,filtroCompras,decimal,errorHttp};

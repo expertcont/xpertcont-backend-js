@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {crearServicio,validarFormulario,decimal} = require('../src/services/greComercial.service');
+const {crearServicio,validarFormulario,filtroCompras,decimal} = require('../src/services/greComercial.service');
 
 const ctx = {usuario:'titular',actor:'invitado',empresa:'20123456789'};
 const key = {periodo:'2026-11',cod:'09',serie:'T001',numero:'0000001'};
@@ -11,7 +11,7 @@ const formulario = () => ({serie:'T001',fecha_traslado:'2026-11-05',guia_motivo_
   transp_ruc:'20123456789',transp_razon_social:'Transportista',destinatario_tipo:'6',destinatario_ruc_dni:'20123456789',
   destinatario_razon_social:'Comprador',documentos:[{...factura}],items:[{doc_item:1,descripcion:'Producto',cantidad:'2.50',peso:'0.100',cont_und:'NIU'}]});
 
-function entorno({estado='PENDIENTE',ticket=null,firmado=null,xml=false,ventas=false,disponible=true,denegar=false,fallarItem=false,sire=false,snapshotSire=false,version='version1'}={}) {
+function entorno({estado='PENDIENTE',ticket=null,firmado=null,xml=false,ventas=false,disponible=true,denegar=false,fallarItem=false,sire=false,snapshotSire=false,version='version1',motivo='02',conDocumentos=true,conEnvio=true}={}) {
   const consultas=[];
   let contador=0, previo=0, inserts=0;
   const db = {release(){ consultas.push({sql:'RELEASE'}); },async query(sql,values=[]) {
@@ -28,10 +28,10 @@ function entorno({estado='PENDIENTE',ticket=null,firmado=null,xml=false,ventas=f
       inserts++;return {rows:[]};
     }
     if(sql.includes('md5(row_to_json')) return {rows:[{...key,id_usuario:ctx.usuario,documento_id:ctx.empresa,
-      fecha_emision:'2026-11-04',version,ref_cod:ventas ? '01' : null,vfirmado:firmado}]};
+      fecha_emision:'2026-11-04',version,ref_cod:ventas ? '01' : null,guia_motivo_id:motivo,vfirmado:firmado}]};
     if(sql.startsWith('SELECT * FROM mve_gredet')) return {rows:formulario().items};
-    if(sql.startsWith('SELECT *,fecha_emision::text FROM mve_gre_doc')) return {rows:ventas ? [] : [{...factura,...(snapshotSire ? {origen_dato:'SIRE'} : {})}]};
-    if(sql.includes('xml_firmado IS NOT NULL')) return {rows:[{estado,ticket,tiene_xml:xml}]};
+    if(sql.startsWith('SELECT *,fecha_emision::text FROM mve_gre_doc')) return {rows:conDocumentos ? [{...factura,...(snapshotSire ? {origen_dato:'SIRE'} : {})}] : []};
+    if(sql.includes('xml_firmado IS NOT NULL')) return {rows:conEnvio ? [{estado,ticket,tiene_xml:xml}] : []};
     if(sql.includes('FROM mco_sire_propuesta WHERE')) return {rows:sire ? [{...factura,prov_razon_social:'Nombre real del SIRE',total:'99.50'}] : []};
     if(sql.includes('SELECT DISTINCT d.serie')) return {rows:[]};
     if(sql.includes('SELECT g.cod,g.serie')) return {rows:[]};
@@ -143,4 +143,129 @@ test('anular pendiente conserva el número y nunca borra la guía',async()=>{
   assert.ok(env.consultas.some((q)=>q.sql.includes("SET estado='ANULADA'")));
   assert.ok(!env.consultas.some((q)=>q.sql.startsWith('DELETE')));
   assert.equal(env.contador(),0);
+});
+
+const formularioAdicional = (motivo='04') => {
+  const body=formulario();
+  return {...body,guia_motivo_id:motivo,documentos:[],items:[{...body.items[0],doc_item:null}]};
+};
+test('otros motivos comerciales admiten ítems sin factura de proveedor',()=>{
+  for (const motivo of ['01','04']) {
+    const result=validarFormulario(formularioAdicional(motivo),'2026-11-04');
+    assert.equal(result.cabecera.guia_motivo_id,motivo);
+    assert.deepEqual(result.documentos,[]);
+    assert.equal(result.items[0].doc_item,null);
+  }
+});
+test('Compra conserva la exigencia de facturas y de la asociación de cada ítem',()=>{
+  assert.throws(()=>validarFormulario(formularioAdicional('02'),'2026-11-04'),/motivo Compra/);
+  const body=formulario();body.items[0].doc_item=null;
+  assert.throws(()=>validarFormulario(body,'2026-11-04'),/selecciona su factura/);
+});
+test('una factura es opcional en otros motivos pero cualquier referencia informada debe existir',()=>{
+  const body=formularioAdicional();
+  body.items[0].doc_item=1;
+  assert.throws(()=>validarFormulario(body,'2026-11-04'),/selecciona su factura/);
+  body.documentos=[factura];
+  assert.equal(validarFormulario(body,'2026-11-04').documentos.length,1);
+  body.items[0].doc_item=null;
+  assert.equal(validarFormulario(body,'2026-11-04').items[0].doc_item,null);
+});
+test('crea una guía comercial con motivo Venta sin enlazar ni modificar ventas',async()=>{
+  const env=entorno({motivo:'01',conDocumentos:false});
+  const result=await env.service.guardar(ctx,formularioAdicional('01'));
+  assert.equal(result.origen,'COMERCIAL');
+  assert.equal(result.editable,true);
+  assert.ok(env.consultas.some((q)=>q.sql.startsWith('INSERT INTO mve_gre_envio')));
+  assert.ok(!env.consultas.some((q)=>q.sql.startsWith('INSERT INTO mve_gre_doc')));
+  assert.ok(!env.consultas.some((q)=>/\bmve_venta\b/.test(q.sql)));
+  assert.equal(env.contador(),1);
+});
+test('edita y anula una guía adicional pendiente sin documentos de compra',async()=>{
+  const env=entorno({motivo:'04',conDocumentos:false});
+  const result=await env.service.guardar(ctx,{...formularioAdicional(),version:'version1'},key);
+  assert.equal(result.origen,'COMERCIAL');
+  assert.equal(result.editable,true);
+  await env.service.anular(ctx,key,'version1');
+  assert.ok(env.consultas.some((q)=>q.sql.includes("SET estado='ANULADA'")));
+  assert.equal(env.contador(),0);
+});
+test('una guía antigua sin estado del control comercial permanece de consulta',async()=>{
+  const env=entorno({motivo:'04',conDocumentos:false,conEnvio:false});
+  assert.equal((await env.service.detalle(ctx,key)).editable,false);
+  await assert.rejects(env.service.guardar(ctx,{...formularioAdicional(),version:'version1'},key),{status:409});
+  await assert.rejects(env.service.anular(ctx,key,'version1'),{status:409});
+  assert.ok(!env.consultas.some((q)=>/^(UPDATE|DELETE)/.test(q.sql)));
+});
+test('una guía vinculada a venta sigue protegida aunque tenga facturas y estado pendiente',async()=>{
+  const env=entorno({ventas:true,motivo:'01',conDocumentos:true});
+  const result=await env.service.detalle(ctx,key);
+  assert.equal(result.origen,'VENTAS');
+  assert.equal(result.editable,false);
+  await assert.rejects(env.service.guardar(ctx,{...formularioAdicional('01'),version:'version1'},key),{status:409});
+  assert.ok(!env.consultas.some((q)=>/^(UPDATE|DELETE)/.test(q.sql)));
+});
+
+function entornoBusqueda({filas=[],resumen={},pendientes=0}={}) {
+  const consultas=[];
+  const pool={async query(sql,values=[]){
+    consultas.push({sql,values});
+    if(sql.includes('FROM mad_usuariocontabilidad c'))return {rows:[{razon_social:'Empresa'}]};
+    if(sql.includes('to_regclass'))return {rows:[{disponible:sql.includes('mco_sire_propuesta_datos')}]};
+    if(sql.includes('AS total_coincidencias'))return {rows:filas};
+    if(sql.includes('AS comprobantes_cargados'))return {rows:[{comprobantes_cargados:0,facturas_disponibles:0,facturas_excluidas:0,periodos_con_coincidencias:[],...resumen}]};
+    if(sql.includes('AS cantidad FROM mco_sire_propuesta_datos'))return {rows:[{cantidad:pendientes}]};
+    throw new Error('Consulta no prevista en la prueba');
+  }};
+  return {service:crearServicio(pool),consultas};
+}
+const contextoBusqueda={...ctx,empresa:'20614126435'};
+const consultaRuc={periodo:'2026-11',tipo_busqueda:'ruc',buscar:'20295458551',incluir_resumen:'1'};
+test('búsqueda por RUC conserva el ámbito empresa/período y usa la visibilidad actual de SIRE Compras',async()=>{
+  const facturaEncontrada={...factura,prov_doc:'20295458551',sire_periodo:'2026-10',periodo_origen:'2026-10',periodo_declaracion:'2026-11',total_coincidencias:1};
+  const env=entornoBusqueda({filas:[facturaEncontrada],resumen:{comprobantes_cargados:1,facturas_disponibles:1}});
+  const result=await env.service.compras(contextoBusqueda,consultaRuc);
+  assert.equal(result.data[0].sire_periodo,'2026-10'); // Clave física para copiar luego, no el período visible.
+  assert.equal(result.meta.diagnostico,'ENCONTRADAS');
+  const q=env.consultas.find((c)=>c.sql.includes('AS total_coincidencias'));
+  assert.deepEqual(q.values,['titular','20614126435','2026-11','20295458551','','','ruc']);
+  assert.ok(q.sql.includes('p.periodo_origen=$3::text'));
+  assert.ok(q.sql.includes('p.periodo_declaracion=$3::text'));
+  assert.ok(q.sql.includes("p.estado_contador<>'EXCLUIDO'"));
+  assert.ok(!q.sql.includes('20295458551'));
+  assert.ok(!env.consultas.some((c)=>/^(INSERT|UPDATE|DELETE)/.test(c.sql)));
+});
+test('acepta RUC tradicional y serie-número sin formato ambiguo',()=>{
+  assert.equal(filtroCompras({periodo:'2026-11',buscar:'20295458551'}).tipo,'ruc');
+  const filtro=filtroCompras({periodo:'2026-11',buscar:'f001-00000123'});
+  assert.equal(filtro.tipo,'comprobante');assert.equal(filtro.serie,'F001');assert.equal(filtro.numero,'00000123');
+  assert.throws(()=>filtroCompras({...consultaRuc,buscar:'2029-5458551'}),{status:400});
+  assert.throws(()=>filtroCompras({...consultaRuc,tipo_busqueda:'comprobante',serie:'F001',numero:''}),{status:400});
+});
+test('todos los períodos cargados sigue aislado por empresa y compara el número sin ceros iniciales',async()=>{
+  const env=entornoBusqueda();
+  await env.service.compras(contextoBusqueda,{periodo:'*',tipo_busqueda:'comprobante',serie:'f001',numero:'123'});
+  const q=env.consultas.find((c)=>c.sql.includes('AS total_coincidencias'));
+  assert.deepEqual(q.values,['titular','20614126435','*','','F001','123','comprobante']);
+  assert.ok(q.sql.includes("ltrim(btrim(p.r_numero),'0')=ltrim($6::text,'0')"));
+  assert.ok(q.sql.includes('p.id_usuario=$1 AND p.documento_id=$2'));
+});
+for(const [diagnostico,config] of [
+  ['SIN_COMPRAS_CARGADAS',{}],
+  ['CONCILIACION_PENDIENTE',{pendientes:1}],
+  ['OTRO_PERIODO',{resumen:{periodos_con_coincidencias:['2026-10']}}],
+  ['SIN_FACTURAS_DISPONIBLES',{resumen:{comprobantes_cargados:2,facturas_excluidas:2}}],
+  ['SIN_COINCIDENCIAS',{resumen:{comprobantes_cargados:5,facturas_disponibles:5}}],
+]){
+  test(`búsqueda vacía explica su causa: ${diagnostico}`,async()=>{
+    const result=await entornoBusqueda(config).service.compras(contextoBusqueda,consultaRuc);
+    assert.equal(result.meta.diagnostico,diagnostico);assert.deepEqual(result.data,[]);
+  });
+}
+test('mantiene el formato de lista para clientes anteriores y avisa si hay más de 100 coincidencias',async()=>{
+  const env=entornoBusqueda({filas:[{...factura,total_coincidencias:150}]});
+  const legacy=await env.service.compras(contextoBusqueda,{periodo:'2026-11',buscar:'20295458551'});
+  assert.ok(Array.isArray(legacy));assert.equal(legacy[0].total_coincidencias,undefined);
+  const result=await env.service.compras(contextoBusqueda,consultaRuc);
+  assert.equal(result.meta.truncado,true);assert.equal(result.meta.total,150);
 });
