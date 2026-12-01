@@ -5,6 +5,7 @@ router.get(`${base}/catalogos`,ejecutar('catalogos'));
 router.get(`${base}/compras`,ejecutar('compras'));
 router.post(`${base}/compras/actualizar`,ejecutar('actualizarCompras'));
 router.get(`${base}/compras/cache`,ejecutar('comprasCache'));
+router.get(`${base}/compras/cache/:id_cache/xml`,ejecutar('xmlCompraCache'));
 router.get(`${base}/compras/cargas/:id_carga`,ejecutar('consultarCargaCompras'));
 router.get(`${base}/guias`,ejecutar('listado'));
 router.post(`${base}/guias`,ejecutar('crear'));

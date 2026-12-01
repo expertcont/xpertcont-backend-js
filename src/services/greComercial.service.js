@@ -120,7 +120,7 @@ function validarFormulario(body, hoy) {
   return { cabecera, documentos, items };
 }
 
-function crearServicio(pool) {
+function crearServicio(pool,opciones = {}) {
   let cacheCompras;
   function cacheComercial() {
     if (!cacheCompras) cacheCompras = require('./greComprasCache.service').crearServicio({
@@ -140,6 +140,35 @@ function crearServicio(pool) {
   async function comprasCache(ctx,query) {
     await acceso(ctx);
     return cacheComercial().listar(ctx,filtroCompras(query));
+  }
+  async function xmlCompraCache(ctx,id) {
+    await acceso(ctx);
+    exigir(/^[1-9]\d{0,18}$/.test(String(id)), 'Selecciona una factura válida.');
+    const {rows}=await pool.query(`SELECT h.periodo AS sire_periodo,p.id_cache::text AS cache_id,
+      p.documento_proveedor AS prov_doc,p.tipo_comprobante AS doc_cod,p.serie AS doc_serie,p.numero AS doc_numero,
+      p.tipo_doc_proveedor AS prov_tipo_doc,p.proveedor AS prov_razon_social,p.fecha_emision::text,p.moneda,p.total,
+      p.car_sunat,'SIRE' AS origen_dato,'CACHE_COMERCIAL' AS fuente_compra
+      FROM public.mve_gre_compra_cache p JOIN public.mve_gre_compra_carga h USING(id_carga)
+      WHERE h.id_usuario=$1 AND h.documento_id=$2 AND p.id_cache=$3::bigint
+      AND h.activa AND h.estado='COMPLETA' AND p.tipo_comprobante='01'`,[ctx.usuario,ctx.empresa,id]);
+    exigir(rows.length===1,'La factura ya no está en la caché activa de esta empresa. Busca nuevamente.',409);
+    const documento=rows[0];
+    // Reusa la sesion portal compartida con SIRE Compras. El servicio existente
+    // conserva el JWT en memoria por titular/empresa y lo renueva al vencer.
+    // El token no se persiste en BD ni se devuelve al navegador comercial.
+    const obtenerPortal=opciones.tokenPortal || require('./cpe/loginPortalSunat.service').obtenerTokenPortalCpe;
+    const tokenPortal=await obtenerPortal({idAnfitrion:ctx.usuario,documentoId:ctx.empresa});
+    const descargarXml=opciones.descargarXml || require('./cpe/consultacpe.service').descargarComprobanteCpe;
+    const resultado=await descargarXml({
+      ruc:documento.prov_doc,tipo:documento.doc_cod,serie:documento.doc_serie,numero:documento.doc_numero,
+      formato:'xml',idAnfitrion:ctx.usuario,documentoId:ctx.empresa,
+      tokenAutorizacion:tokenPortal,origenToken:'portal_cache',
+    });
+    exigir(Buffer.isBuffer(resultado.contenido) && resultado.contenido.length<=2*1024*1024,'El XML supera el límite de 2 MB o no es válido.',422);
+    let xml;
+    try {xml=new TextDecoder('utf-8',{fatal:true}).decode(resultado.contenido);}
+    catch {throw errorHttp(422,'El XML no está codificado en UTF-8. Carga el archivo original del proveedor.');}
+    return {documento,nombre_archivo:resultado.nombre_archivo,xml};
   }
   async function acceso(ctx, db = pool) {
     exigir(ctx.usuario && ctx.actor && /^\d{11}$/.test(ctx.empresa), 'Empresa o usuario inválidos.');
@@ -386,6 +415,6 @@ function crearServicio(pool) {
     } catch(err) { await db.query('ROLLBACK'); throw err; }
     finally { db.release(); }
   }
-  return {listado,detalle,catalogos,compras,comprasCache,actualizarCompras,consultarCargaCompras,guardar,anular};
+  return {listado,detalle,catalogos,compras,comprasCache,xmlCompraCache,actualizarCompras,consultarCargaCompras,guardar,anular};
 }
 module.exports = {crearServicio,validarFormulario,filtroCompras,decimal,errorHttp};

@@ -68,11 +68,39 @@ test('una factura retirada de la cache requiere seleccion nueva y no consume cor
 });
 
 test('los endpoints de cache verifican acceso antes de consultar tablas o llamar SUNAT',async()=>{
-  for(const metodo of ['actualizarCompras','consultarCargaCompras','comprasCache']) {
+  for(const metodo of ['actualizarCompras','consultarCargaCompras','comprasCache','xmlCompraCache']) {
     const e=entorno({denegar:true});
     await assert.rejects(e.service[metodo](ctx,{periodo:'2026-11'}),{status:403});
     assert.equal(e.consultas.length,1);
   }
+});
+
+test('XML comercial solo descarga una factura de la cache activa autorizada',async()=>{
+  const llamadas=[];
+  const pool={query:async(sql,values)=>{
+    llamadas.push({sql,values});
+    if(sql.includes('FROM mad_usuariocontabilidad c'))return {rows:[{razon_social:'Empresa'}]};
+    return {rows:[factura]};
+  }};
+  let parametros;
+  const service=crearServicio(pool,{tokenPortal:async p=>{
+    assert.deepEqual(p,{idAnfitrion:ctx.usuario,documentoId:ctx.empresa});return 'TOKEN_PORTAL_DE_PRUEBA';
+  },descargarXml:async p=>{parametros=p;return {contenido:Buffer.from('<Invoice/>'),nombre_archivo:'factura.xml'};}});
+  const result=await service.xmlCompraCache(ctx,'91');
+  assert.equal(result.xml,'<Invoice/>');assert.equal(parametros.ruc,factura.prov_doc);assert.equal(parametros.documentoId,ctx.empresa);
+  assert.equal(parametros.tokenAutorizacion,'TOKEN_PORTAL_DE_PRUEBA');assert.equal(parametros.origenToken,'portal_cache');
+  assert.ok(!JSON.stringify(result).includes('TOKEN_PORTAL_DE_PRUEBA'));
+  assert.deepEqual(llamadas[1].values,[ctx.usuario,ctx.empresa,'91']);
+  assert.ok(llamadas[1].sql.includes("h.activa AND h.estado='COMPLETA'"));
+});
+
+test('una factura XML ajena o retirada no genera llamadas CPE',async()=>{
+  let descargadas=0;
+  const service=crearServicio({query:async sql=>({rows:sql.includes('FROM mad_usuariocontabilidad c')?[{}]:[]})},
+    {descargarXml:async()=>{descargadas++;}});
+  await assert.rejects(service.xmlCompraCache(ctx,'91'),{status:409});
+  await assert.rejects(service.xmlCompraCache(ctx,'1 OR true'),{status:400});
+  assert.equal(descargadas,0);
 });
 test('rechaza fechas inválidas, anteriores a emisión y fechas asignadas por el cliente',()=>{
   for(const change of [{fecha_traslado:'2026-02-30'},{fecha_traslado:'2026-11-03'},{fecha_emision:'2026-11-04'},{periodo:'2026-10'}]) {

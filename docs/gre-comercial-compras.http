@@ -5,6 +5,7 @@
 @invitado = REEMPLAZAR_INVITADO
 @empresa = 20614126435
 @idCarga = 1
+@idCache = 1
 
 ### 1. Solicitar propuesta actualizada (HTTP 202 mientras se prepara)
 POST {{baseUrl}}/comercial/gre/{{anfitrion}}/{{invitado}}/{{empresa}}/compras/actualizar
@@ -17,3 +18,6 @@ GET {{baseUrl}}/comercial/gre/{{anfitrion}}/{{invitado}}/{{empresa}}/compras/car
 
 ### 3. Buscar facturas en la cache comercial activa
 GET {{baseUrl}}/comercial/gre/{{anfitrion}}/{{invitado}}/{{empresa}}/compras/cache?periodo=2026-11&tipo_busqueda=ruc&buscar=20295458551
+
+### 4. Obtener XML con el token portal vigente (usar cache_id del resultado anterior)
+GET {{baseUrl}}/comercial/gre/{{anfitrion}}/{{invitado}}/{{empresa}}/compras/cache/{{idCache}}/xml
