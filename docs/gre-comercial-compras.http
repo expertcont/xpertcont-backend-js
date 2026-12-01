@@ -1,0 +1,19 @@
+# Ejemplos para REST Client/Postman. No ejecutar contra otra empresa por accidente.
+# Completar anfitrion/invitado y usar el id_carga devuelto en la primera solicitud.
+@baseUrl = http://localhost:4000
+@anfitrion = REEMPLAZAR_ANFITRION
+@invitado = REEMPLAZAR_INVITADO
+@empresa = 20614126435
+@idCarga = 1
+
+### 1. Solicitar propuesta actualizada (HTTP 202 mientras se prepara)
+POST {{baseUrl}}/comercial/gre/{{anfitrion}}/{{invitado}}/{{empresa}}/compras/actualizar
+Content-Type: application/json
+
+{"periodo":"2026-11"}
+
+### 2. Repetir cada 5 segundos hasta COMPLETA o ERROR (esta consulta importa la propuesta)
+GET {{baseUrl}}/comercial/gre/{{anfitrion}}/{{invitado}}/{{empresa}}/compras/cargas/{{idCarga}}
+
+### 3. Buscar facturas en la cache comercial activa
+GET {{baseUrl}}/comercial/gre/{{anfitrion}}/{{invitado}}/{{empresa}}/compras/cache?periodo=2026-11&tipo_busqueda=ruc&buscar=20295458551

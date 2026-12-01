@@ -11,15 +11,21 @@ const ejecutar = (accion) => async (req,res) => {
     if (accion === 'detalle') data = await service.detalle(ctx,key);
     if (accion === 'catalogos') data = await service.catalogos(ctx);
     if (accion === 'compras') data = await service.compras(ctx,req.query);
+    if (accion === 'comprasCache') data = await service.comprasCache(ctx,req.query);
+    if (accion === 'actualizarCompras') data = await service.actualizarCompras(ctx,req.body);
+    if (accion === 'consultarCargaCompras') data = await service.consultarCargaCompras(ctx,req.params.id_carga);
     if (accion === 'crear') data = await service.guardar(ctx,req.body);
     if (accion === 'editar') data = await service.guardar(ctx,req.body,key);
     if (accion === 'anular') data = await service.anular(ctx,key,req.body.version);
-    return res.status(accion === 'crear' ? 201 : 200).json(data);
+    const pendiente = ['actualizarCompras','consultarCargaCompras'].includes(accion) && data.carga?.estado === 'CARGANDO';
+    if (pendiente) res.set('Retry-After','5');
+    return res.status(accion === 'crear' ? 201 : pendiente ? 202 : 200).json(data);
   } catch(err) {
     const schema = ['42P01','42703','42883'].includes(err.code);
     const conflict = ['23505','23503','23514','22001','22003'].includes(err.code);
-    return res.status(err.status || (schema ? 503 : conflict ? 409 : 500)).json({
-      message:err.status ? err.message : schema ? 'El esquema GRE comercial o sus catálogos no están disponibles en esta base.'
+    return res.status(err.status || err.statusCode || (schema ? 503 : conflict ? 409 : 500)).json({
+      ...(err.carga_id ? {carga_id:err.carga_id} : {}),
+      message:err.status || err.statusCode ? err.mensajePublico || err.message : schema ? 'El esquema GRE comercial o sus catálogos no están disponibles en esta base.'
         : conflict ? 'No se pudo guardar: revisa los datos, las referencias y el correlativo de la guía.' : 'No se pudo procesar la guía comercial.'
     });
   }

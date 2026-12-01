@@ -121,6 +121,26 @@ function validarFormulario(body, hoy) {
 }
 
 function crearServicio(pool) {
+  let cacheCompras;
+  function cacheComercial() {
+    if (!cacheCompras) cacheCompras = require('./greComprasCache.service').crearServicio({
+      repo:require('../repositories/greComprasCache.repository').crearRepositorio(pool),
+      sunat:require('./greComprasSunat.service').crearCliente(),
+    });
+    return cacheCompras;
+  }
+  async function actualizarCompras(ctx,entrada) {
+    await acceso(ctx);
+    return cacheComercial().iniciar(ctx,entrada);
+  }
+  async function consultarCargaCompras(ctx,id) {
+    await acceso(ctx);
+    return cacheComercial().consultar(ctx,id);
+  }
+  async function comprasCache(ctx,query) {
+    await acceso(ctx);
+    return cacheComercial().listar(ctx,filtroCompras(query));
+  }
   async function acceso(ctx, db = pool) {
     exigir(ctx.usuario && ctx.actor && /^\d{11}$/.test(ctx.empresa), 'Empresa o usuario inválidos.');
     const { rows } = await db.query(`SELECT c.razon_social FROM mad_usuariocontabilidad c
@@ -243,6 +263,20 @@ function crearServicio(pool) {
       if (previo?.origen_dato === 'SIRE') { result.push({ ...previo, doc_item: doc.doc_item }); continue; }
       if (doc.origen_dato === 'SIRE') {
         exigir(/^\d{4}-(0[1-9]|1[0-2])$/.test(doc.sire_periodo), 'Selecciona la factura desde SIRE nuevamente.');
+        if (doc.fuente_compra === 'CACHE_COMERCIAL' || doc.cache_id !== undefined) {
+          exigir(/^[1-9]\d{0,18}$/.test(String(doc.cache_id)), 'Selecciona la factura desde la cache nuevamente.');
+          const {rows} = await db.query(`SELECT p.documento_proveedor AS prov_doc,p.tipo_comprobante AS doc_cod,
+            p.serie AS doc_serie,p.numero AS doc_numero,p.tipo_doc_proveedor AS prov_tipo_doc,
+            p.proveedor AS prov_razon_social,p.fecha_emision::text,p.moneda,p.total,p.car_sunat
+            FROM public.mve_gre_compra_cache p JOIN public.mve_gre_compra_carga h USING(id_carga)
+            WHERE h.id_usuario=$1 AND h.documento_id=$2 AND h.periodo=$3 AND p.id_cache=$4::bigint
+            AND h.activa AND h.estado='COMPLETA' AND p.tipo_comprobante='01'
+            AND p.documento_proveedor=$5 AND p.serie=$6 AND p.numero=$7 FOR SHARE OF h,p`,
+          [ctx.usuario,ctx.empresa,doc.sire_periodo,doc.cache_id,doc.prov_doc,doc.doc_serie,doc.doc_numero]);
+          exigir(rows.length===1,'La cache de compras cambio. Busca y selecciona la factura nuevamente.',409);
+          result.push({...rows[0],doc_item:doc.doc_item,origen_dato:'SIRE'});
+          continue;
+        }
         const { rows } = await db.query(`SELECT r_documento_id AS prov_doc,r_cod AS doc_cod,r_serie AS doc_serie,r_numero AS doc_numero,
           tipo_doc_proveedor AS prov_tipo_doc,proveedor AS prov_razon_social,fecha_emision::text,moneda,total,car_sunat
           FROM mco_sire_propuesta WHERE id_usuario=$1 AND documento_id=$2 AND periodo=$3 AND r_documento_id=$4
@@ -352,6 +386,6 @@ function crearServicio(pool) {
     } catch(err) { await db.query('ROLLBACK'); throw err; }
     finally { db.release(); }
   }
-  return {listado,detalle,catalogos,compras,guardar,anular};
+  return {listado,detalle,catalogos,compras,comprasCache,actualizarCompras,consultarCargaCompras,guardar,anular};
 }
 module.exports = {crearServicio,validarFormulario,filtroCompras,decimal,errorHttp};

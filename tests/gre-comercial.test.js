@@ -11,7 +11,7 @@ const formulario = () => ({serie:'T001',fecha_traslado:'2026-11-05',guia_motivo_
   transp_ruc:'20123456789',transp_razon_social:'Transportista',destinatario_tipo:'6',destinatario_ruc_dni:'20123456789',
   destinatario_razon_social:'Comprador',documentos:[{...factura}],items:[{doc_item:1,descripcion:'Producto',cantidad:'2.50',peso:'0.100',cont_und:'NIU'}]});
 
-function entorno({estado='PENDIENTE',ticket=null,firmado=null,xml=false,ventas=false,disponible=true,denegar=false,fallarItem=false,sire=false,snapshotSire=false,version='version1',motivo='02',conDocumentos=true,conEnvio=true}={}) {
+function entorno({estado='PENDIENTE',ticket=null,firmado=null,xml=false,ventas=false,disponible=true,denegar=false,fallarItem=false,sire=false,cache=false,snapshotSire=false,version='version1',motivo='02',conDocumentos=true,conEnvio=true}={}) {
   const consultas=[];
   let contador=0, previo=0, inserts=0;
   const db = {release(){ consultas.push({sql:'RELEASE'}); },async query(sql,values=[]) {
@@ -33,6 +33,7 @@ function entorno({estado='PENDIENTE',ticket=null,firmado=null,xml=false,ventas=f
     if(sql.startsWith('SELECT *,fecha_emision::text FROM mve_gre_doc')) return {rows:conDocumentos ? [{...factura,...(snapshotSire ? {origen_dato:'SIRE'} : {})}] : []};
     if(sql.includes('xml_firmado IS NOT NULL')) return {rows:conEnvio ? [{estado,ticket,tiene_xml:xml}] : []};
     if(sql.includes('FROM mco_sire_propuesta WHERE')) return {rows:sire ? [{...factura,prov_razon_social:'Nombre real del SIRE',total:'99.50'}] : []};
+    if(sql.includes('FROM public.mve_gre_compra_cache')) return {rows:cache ? [{...factura,prov_razon_social:'Nombre real de cache',total:'123.45'}] : []};
     if(sql.includes('SELECT DISTINCT d.serie')) return {rows:[]};
     if(sql.includes('SELECT g.cod,g.serie')) return {rows:[]};
     return {rows:[{ok:1}]};
@@ -46,6 +47,32 @@ test('suma pesos con precisión decimal y conserva cantidades de dos decimales',
   assert.equal(result.cabecera.peso_total,'0.300');
   assert.equal(result.items[0].cantidad,'2.50');
   assert.equal(decimal('0.001',3,'Peso').scaled,1n);
+});
+
+test('la factura de cache se copia desde el servidor y conserva independencia del SIRE contable',async()=>{
+  const e=entorno({cache:true}),body=formulario();
+  Object.assign(body.documentos[0],{origen_dato:'SIRE',fuente_compra:'CACHE_COMERCIAL',cache_id:'1',sire_periodo:'2026-11',total:'0.01'});
+  await e.service.guardar(ctx,body);
+  const insert=e.consultas.find(q=>q.sql.startsWith('INSERT INTO mve_gre_doc'));
+  assert.ok(insert.values.includes('123.45'));assert.ok(insert.values.includes('Nombre real de cache'));
+  assert.ok(!e.consultas.some(q=>q.sql.includes('FROM mco_sire_propuesta WHERE')));
+  const lectura=e.consultas.find(q=>q.sql.includes('FROM public.mve_gre_compra_cache'));
+  assert.deepEqual(lectura.values,[ctx.usuario,ctx.empresa,'2026-11','1',factura.prov_doc,factura.doc_serie,factura.doc_numero]);
+  assert.ok(lectura.sql.includes('FOR SHARE OF h,p'));
+});
+
+test('una factura retirada de la cache requiere seleccion nueva y no consume correlativo',async()=>{
+  const e=entorno(),body=formulario();
+  Object.assign(body.documentos[0],{origen_dato:'SIRE',cache_id:'1',sire_periodo:'2026-11'});
+  await assert.rejects(e.service.guardar(ctx,body),{status:409});assert.equal(e.contador(),0);
+});
+
+test('los endpoints de cache verifican acceso antes de consultar tablas o llamar SUNAT',async()=>{
+  for(const metodo of ['actualizarCompras','consultarCargaCompras','comprasCache']) {
+    const e=entorno({denegar:true});
+    await assert.rejects(e.service[metodo](ctx,{periodo:'2026-11'}),{status:403});
+    assert.equal(e.consultas.length,1);
+  }
 });
 test('rechaza fechas inválidas, anteriores a emisión y fechas asignadas por el cliente',()=>{
   for(const change of [{fecha_traslado:'2026-02-30'},{fecha_traslado:'2026-11-03'},{fecha_emision:'2026-11-04'},{periodo:'2026-10'}]) {
