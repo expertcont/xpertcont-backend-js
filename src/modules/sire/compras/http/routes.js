@@ -11,6 +11,7 @@ module.exports = (controller) => {
   router.post('/presentacion/preliminar', controller.registrarPreliminar);
   router.post('/presentacion/preliminar/consultar', controller.consultarPreliminar);
   router.get('/propuesta/:periodo/:id_anfitrion/:documento_id', controller.recuperar);
+  router.get('/propuesta/sesion-portal/:periodo/:id_anfitrion/:documento_id', controller.consultarSesionPortal);
   router.post('/propuesta/ticket', controller.generarTicket);
   router.post('/propuesta/token', controller.generarToken);
   router.post('/propuesta/token-sire', controller.generarTokenSire);

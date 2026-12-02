@@ -17,7 +17,7 @@ const handler = (accion) => async (req, res) => {
       ? 'No se pudo completar la consulta de SIRE Compras. Revisa la configuracion del servicio y vuelve a intentar.' : error.message) });
   }
 };
-return { ...Object.fromEntries(['listarPersonalizada','importarPersonalizada','crearPersonalizada','editarPersonalizada','eliminarPersonalizada','revisarConciliacion','confirmarConciliacion',
+return { ...Object.fromEntries(['consultarSesionPortal','listarPersonalizada','importarPersonalizada','crearPersonalizada','editarPersonalizada','eliminarPersonalizada','revisarConciliacion','confirmarConciliacion',
   'recuperarPresentacion','revisarPresentacion','aceptarPropuesta','prepararReemplazo','enviarReemplazo','descargarReemplazo','consultarPresentacion','registrarPreliminar','consultarPreliminar'].map(accion => [accion, handler(accion)])), recuperar: handler('recuperar'), generarTicket: handler('generarTicket'), consultar: handler('consultar'), descargar: handler('descargar'), descargarArchivoCrudo: handler('descargarArchivoCrudo'), generarToken: handler('generarToken'), generarTokenSire: handler('generarTokenSire'), generarTokenLegacy: handler('generarTokenLegacy'), generarTokenPortal: handler('generarTokenPortal'), descargarXmlComprobante: handler('descargarXmlComprobante'), descargarXmlComprobantePortal: handler('descargarXmlComprobantePortal') };
 
 };

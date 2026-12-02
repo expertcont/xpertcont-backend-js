@@ -121,6 +121,7 @@ function validarFormulario(body, hoy) {
 }
 
 function crearServicio(pool,opciones = {}) {
+  const sesionesPortalPendientes=new Map();
   let cacheCompras;
   function cacheComercial() {
     if (!cacheCompras) cacheCompras = require('./greComprasCache.service').crearServicio({
@@ -141,6 +142,39 @@ function crearServicio(pool,opciones = {}) {
     await acceso(ctx);
     return cacheComercial().listar(ctx,filtroCompras(query));
   }
+  function estadoTokenPortal(token) {
+    let exp;
+    try {exp=Number(JSON.parse(Buffer.from(token.split('.')[1],'base64url').toString('utf8')).exp);}
+    catch {exp=NaN;}
+    if(!Number.isFinite(exp) || exp<=0 || exp>8640000000000)exp=NaN;
+    const segundos=Number.isFinite(exp)?Math.max(0,Math.floor(exp-Date.now()/1000)):0;
+    return {disponible:segundos>0,estado:segundos>0?'VIGENTE':Number.isFinite(exp)?'VENCIDO':'SIN_VIGENCIA',
+      expira_en:Number.isFinite(exp)?new Date(exp*1000).toISOString():null,segundos_restantes:segundos};
+  }
+  async function sesionPortalCompras(ctx,generar=false) {
+    await acceso(ctx);
+    const obtenerPortal=opciones.tokenPortal || require('./cpe/loginPortalSunat.service').obtenerTokenPortalCpe;
+    const diagnostico={};
+    try {
+      const args={idAnfitrion:ctx.usuario,documentoId:ctx.empresa,soloCache:!generar,diagnostico};
+      let token;
+      if(generar){
+        // Cancelar/reintentar en el navegador no debe iniciar varios logins.
+        const clave=JSON.stringify([ctx.usuario,ctx.empresa]);
+        let pendiente=sesionesPortalPendientes.get(clave);
+        if(!pendiente){
+          pendiente=Promise.resolve().then(async()=>({token:await obtenerPortal(args),diagnostico}));
+          sesionesPortalPendientes.set(clave,pendiente);
+          pendiente.finally(()=>sesionesPortalPendientes.delete(clave)).catch(()=>{});
+        }
+        const resultado=await pendiente;token=resultado.token;Object.assign(diagnostico,resultado.diagnostico);
+      }else token=await obtenerPortal(args);
+      return {...estadoTokenPortal(token),documento_id:ctx.empresa,reutilizado:Boolean(diagnostico.tokenCache)};
+    } catch(e) {
+      if(!generar && (e.statusCode===409 || e.status===409)) return {disponible:false,estado:e.estadoPortal || 'SIN_TOKEN',documento_id:ctx.empresa,expira_en:e.expiraEn || null,segundos_restantes:0};
+      throw e;
+    }
+  }
   async function xmlCompraCache(ctx,id) {
     await acceso(ctx);
     exigir(/^[1-9]\d{0,18}$/.test(String(id)), 'Selecciona una factura válida.');
@@ -154,10 +188,11 @@ function crearServicio(pool,opciones = {}) {
     exigir(rows.length===1,'La factura ya no está en la caché activa de esta empresa. Busca nuevamente.',409);
     const documento=rows[0];
     // Reusa la sesion portal compartida con SIRE Compras. El servicio existente
-    // conserva el JWT en memoria por titular/empresa y lo renueva al vencer.
-    // El token no se persiste en BD ni se devuelve al navegador comercial.
+    // reutiliza la sesión guardada por titular/empresa, sin iniciar otro login.
+    // El JWT no se devuelve al navegador comercial.
     const obtenerPortal=opciones.tokenPortal || require('./cpe/loginPortalSunat.service').obtenerTokenPortalCpe;
-    const tokenPortal=await obtenerPortal({idAnfitrion:ctx.usuario,documentoId:ctx.empresa});
+    const tokenPortal=await obtenerPortal({idAnfitrion:ctx.usuario,documentoId:ctx.empresa,soloCache:true});
+    exigir(estadoTokenPortal(tokenPortal).disponible,'El token portal venció o no tiene vigencia válida. Verifica la sesión y vuelve a intentar.',409);
     const descargarXml=opciones.descargarXml || require('./cpe/consultacpe.service').descargarComprobanteCpe;
     const resultado=await descargarXml({
       ruc:documento.prov_doc,tipo:documento.doc_cod,serie:documento.doc_serie,numero:documento.doc_numero,
@@ -415,6 +450,6 @@ function crearServicio(pool,opciones = {}) {
     } catch(err) { await db.query('ROLLBACK'); throw err; }
     finally { db.release(); }
   }
-  return {listado,detalle,catalogos,compras,comprasCache,xmlCompraCache,actualizarCompras,consultarCargaCompras,guardar,anular};
+  return {listado,detalle,catalogos,compras,comprasCache,sesionPortalCompras,xmlCompraCache,actualizarCompras,consultarCargaCompras,guardar,anular};
 }
 module.exports = {crearServicio,validarFormulario,filtroCompras,decimal,errorHttp};

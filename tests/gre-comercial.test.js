@@ -83,15 +83,46 @@ test('XML comercial solo descarga una factura de la cache activa autorizada',asy
     return {rows:[factura]};
   }};
   let parametros;
+  const tokenPrueba=`e30.${Buffer.from(JSON.stringify({exp:Math.floor(Date.now()/1000)+3600})).toString('base64url')}.prueba`;
   const service=crearServicio(pool,{tokenPortal:async p=>{
-    assert.deepEqual(p,{idAnfitrion:ctx.usuario,documentoId:ctx.empresa});return 'TOKEN_PORTAL_DE_PRUEBA';
+    assert.deepEqual(p,{idAnfitrion:ctx.usuario,documentoId:ctx.empresa,soloCache:true});return tokenPrueba;
   },descargarXml:async p=>{parametros=p;return {contenido:Buffer.from('<Invoice/>'),nombre_archivo:'factura.xml'};}});
   const result=await service.xmlCompraCache(ctx,'91');
   assert.equal(result.xml,'<Invoice/>');assert.equal(parametros.ruc,factura.prov_doc);assert.equal(parametros.documentoId,ctx.empresa);
-  assert.equal(parametros.tokenAutorizacion,'TOKEN_PORTAL_DE_PRUEBA');assert.equal(parametros.origenToken,'portal_cache');
-  assert.ok(!JSON.stringify(result).includes('TOKEN_PORTAL_DE_PRUEBA'));
+  assert.equal(parametros.tokenAutorizacion,tokenPrueba);assert.equal(parametros.origenToken,'portal_cache');
+  assert.ok(!JSON.stringify(result).includes(tokenPrueba));
   assert.deepEqual(llamadas[1].values,[ctx.usuario,ctx.empresa,'91']);
   assert.ok(llamadas[1].sql.includes("h.activa AND h.estado='COMPLETA'"));
+});
+
+test('consulta de sesion informa vigencia sin exponer JWT ni generar login',async()=>{
+  const token=`e30.${Buffer.from(JSON.stringify({exp:Math.floor(Date.now()/1000)+3600})).toString('base64url')}.prueba`;
+  const service=crearServicio({query:async()=>({rows:[{}]})},{tokenPortal:async args=>{
+    assert.equal(args.soloCache,true);args.diagnostico.tokenCache=true;return token;
+  }});
+  const estado=await service.sesionPortalCompras(ctx);
+  assert.equal(estado.disponible,true);assert.equal(estado.estado,'VIGENTE');assert.equal(estado.reutilizado,true);
+  assert.ok(estado.segundos_restantes>3500);assert.ok(estado.expira_en);assert.ok(!JSON.stringify(estado).includes(token));
+});
+
+test('sesion ausente o vencida se diferencia de la descarga XML',async()=>{
+  const pool={query:async()=>({rows:[{}]})};
+  const ausente=crearServicio(pool,{tokenPortal:async()=>{throw Object.assign(Error('No disponible'),{statusCode:409});}});
+  assert.equal((await ausente.sesionPortalCompras(ctx)).estado,'SIN_TOKEN');
+  const vencido=`e30.${Buffer.from(JSON.stringify({exp:1})).toString('base64url')}.prueba`;
+  const expirada=crearServicio(pool,{tokenPortal:async()=>vencido});
+  assert.equal((await expirada.sesionPortalCompras(ctx)).estado,'VENCIDO');
+});
+
+test('renovaciones concurrentes comparten un solo intento portal',async()=>{
+  let llamadas=0,liberar;
+  const pendiente=new Promise(resolve=>{liberar=resolve;});
+  const token=`e30.${Buffer.from(JSON.stringify({exp:Math.floor(Date.now()/1000)+3600})).toString('base64url')}.prueba`;
+  const service=crearServicio({query:async()=>({rows:[{}]})},{tokenPortal:async args=>{
+    assert.equal(args.soloCache,false);llamadas++;await pendiente;return token;
+  }});
+  const a=service.sesionPortalCompras(ctx,true),b=service.sesionPortalCompras(ctx,true);
+  liberar();await Promise.all([a,b]);assert.equal(llamadas,1);
 });
 
 test('una factura XML ajena o retirada no genera llamadas CPE',async()=>{

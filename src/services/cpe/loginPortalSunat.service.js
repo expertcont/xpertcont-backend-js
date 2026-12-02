@@ -51,11 +51,6 @@ const URI_RETORNO_PORTAL =
 const UA_NAVEGADOR =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
-const MARGEN_TOKEN_SEG = 300;
-const PORTALES_EN_CACHE = new Map();
-const decodificarJwt = (token = '') => {
-  try { return JSON.parse(Buffer.from(String(token).split('.')[1], 'base64').toString('utf8')); } catch { return null; }
-};
 const limpiarTexto = (value = '') => String(value ?? '').trim();
 const obtenerRuc = (documentoId = '') => limpiarTexto(documentoId).replace(/\D/g, '');
 
@@ -324,27 +319,15 @@ const loginPortalUnaSesion = async ({ documentoId, sol, password, contexto }) =>
   );
 };
 
-// Token CPE via login portal, con cache por empresa (margen 5 min) para
-// no afectar el limite de logins en masa de SUNAT: 1 login portal por
-// hora por empresa.
+// Mecanismo de login existente. La sesión se reutiliza desde
+// mct_parametros_portal hasta su vencimiento; ver portalSesion.service.js.
 // Cooldown anti-congestion: si SUNAT reporta saturacion (503), las
 // llamadas siguientes de esa empresa fallan rapido y sin tocar SUNAT
 // durante unos minutos, para no agravar la cola del servicio.
 const ENFRIAMIENTO_CONGESTION = new Map();
 const ENFRIAMIENTO_MS = 5 * 60 * 1000;
-const obtenerTokenPortalCpe = async ({ idAnfitrion, documentoId, db, diagnostico, soloCache = false }) => {
+const generarTokenPortalCpe = async ({ idAnfitrion, documentoId, db, diagnostico }) => {
   const clave = `portal|${idAnfitrion}|${documentoId}`;
-  const cacheado = PORTALES_EN_CACHE.get(clave);
-  if (cacheado) {
-    if (diagnostico) Object.assign(diagnostico, { viaPortal: true, tokenCache: true });
-    return cacheado;
-  }
-  if (soloCache) {
-    throw Object.assign(
-      new Error('No hay un token portal vigente en memoria. Genera primero el Token portal SUNAT; esta descarga no inicia Playwright.'),
-      { statusCode: 409 }
-    );
-  }
   const frioHasta = ENFRIAMIENTO_CONGESTION.get(clave);
   if (frioHasta && Date.now() < frioHasta) {
     const minutos = Math.max(1, Math.ceil((frioHasta - Date.now()) / 60000));
@@ -383,10 +366,6 @@ const obtenerTokenPortalCpe = async ({ idAnfitrion, documentoId, db, diagnostico
     for (const metodo of metodos) {
       try {
         const token = await metodo.invocar(par);
-        const expiracion = decodificarJwt(token)?.exp;
-        const msVigencia = expiracion ? Math.max(0, (expiracion - MARGEN_TOKEN_SEG) * 1000 - Date.now()) : 0;
-        if (msVigencia > 0) setTimeout(() => PORTALES_EN_CACHE.delete(clave), msVigencia).unref();
-        PORTALES_EN_CACHE.set(clave, token);
         if (diagnostico) Object.assign(diagnostico, { viaPortal: true, viaPortalMetodo: metodo.nombre, credencialPortal: par.par, tokenCache: false });
         console.log(`[SUNAT] token CPE obtenido via LOGIN PORTAL (${metodo.nombre}, credencial ${par.par}) para ${documentoId}`);
         return token;
@@ -412,6 +391,11 @@ const obtenerTokenPortalCpe = async ({ idAnfitrion, documentoId, db, diagnostico
   }
   throw new Error(errores.join(' | ') || 'El login portal SUNAT no se concreto.');
 };
+
+const obtenerTokenPortalCpe = require('./portalSesion.service')({
+  pool: require('../../db'),
+  generar: generarTokenPortalCpe,
+});
 
 module.exports = {
   CLIENTE_PORTAL_CONSULTACPE,

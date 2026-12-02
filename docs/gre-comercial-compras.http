@@ -1,6 +1,6 @@
 # Ejemplos para REST Client/Postman. No ejecutar contra otra empresa por accidente.
 # Completar anfitrion/invitado y usar el id_carga devuelto en la primera solicitud.
-@baseUrl = http://localhost:4000
+@baseUrl = https://xpertcont-backend-js-production-50e6.up.railway.app
 @anfitrion = REEMPLAZAR_ANFITRION
 @invitado = REEMPLAZAR_INVITADO
 @empresa = 20614126435
@@ -19,5 +19,11 @@ GET {{baseUrl}}/comercial/gre/{{anfitrion}}/{{invitado}}/{{empresa}}/compras/car
 ### 3. Buscar facturas en la cache comercial activa
 GET {{baseUrl}}/comercial/gre/{{anfitrion}}/{{invitado}}/{{empresa}}/compras/cache?periodo=2026-11&tipo_busqueda=ruc&buscar=20295458551
 
-### 4. Obtener XML con el token portal vigente (usar cache_id del resultado anterior)
+### 4. Comprobar si existe token portal vigente, sin generar login
+GET {{baseUrl}}/comercial/gre/{{anfitrion}}/{{invitado}}/{{empresa}}/compras/portal/sesion
+
+### 5. Si no hay token vigente, obtener sesion portal (solo devuelve metadatos)
+POST {{baseUrl}}/comercial/gre/{{anfitrion}}/{{invitado}}/{{empresa}}/compras/portal/sesion
+
+### 6. Obtener XML con el token portal vigente (usar cache_id del resultado anterior)
 GET {{baseUrl}}/comercial/gre/{{anfitrion}}/{{invitado}}/{{empresa}}/compras/cache/{{idCache}}/xml

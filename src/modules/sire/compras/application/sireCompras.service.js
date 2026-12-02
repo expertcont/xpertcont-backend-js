@@ -5,7 +5,7 @@ const { obtenerTokenPortalCpe } = require('../../../../services/cpe/loginPortalS
 const { resumirToken } = require('../../../../services/cpe/diagnosticoSunat');
 const { obtenerTokenSireLegacy } = require('../../../../services/sire/sireLegacyToken.service');
 // Puertos inyectados: la aplicacion no conoce Express, PostgreSQL ni Comercial.
-module.exports = ({ propuestas: repo, comprasSistema, tickets, sunat, leerArchivo }) => {
+module.exports = ({ propuestas: repo, comprasSistema, tickets, sunat, leerArchivo, tokenPortal = obtenerTokenPortalCpe }) => {
 const fallo = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
 const validar = (entrada = {}) => {
   const idAnfitrion = String(entrada.id_anfitrion || '').trim();
@@ -203,6 +203,20 @@ const generarTokenPortal = async (entrada) => {
   }
 };
 
+// Estado de la sesion existente, sin login y sin exponer el JWT.
+const consultarSesionPortal = async entrada => {
+  const p=validar(entrada);
+  try {
+    const token=await tokenPortal({idAnfitrion:p.idAnfitrion,documentoId:p.documentoId,soloCache:true});
+    const vigencia=vigenciaToken(token),segundos=vigencia?.segundosRestantes || 0;
+    return {disponible:segundos>0,estado:segundos>0?'VIGENTE':vigencia?'VENCIDO':'SIN_VIGENCIA',
+      documento_id:p.documentoId,expira_en:vigencia?.expiraEn || null,segundos_restantes:segundos,reutilizado:true};
+  }catch(e){
+    if(e.statusCode===409)return {disponible:false,estado:e.estadoPortal || 'SIN_TOKEN',documento_id:p.documentoId,expira_en:e.expiraEn || null,segundos_restantes:0};
+    throw e;
+  }
+};
+
 // Descarga XML individual via consultacpe: el token se obtiene dentro del
 // backend (scope api-cpe) con las credenciales de la BD y nunca viaja al navegador.
 // La API consultacpe exige el RUC del EMISOR (proveedor) y que sea distinto
@@ -266,5 +280,5 @@ const descargarXmlComprobantePortal = async (entrada) => {
     throw Object.assign(error, { statusCode: error.statusCode || 502, mensajePublico: error.mensajePublico || `SUNAT no devolvio el XML con el token portal: ${error.message}` });
   }
 };
-return { recuperar, generarTicket, consultar, descargar, descargarArchivoCrudo, generarToken, generarTokenSire, generarTokenLegacy, generarTokenPortal, descargarXmlComprobante, descargarXmlComprobantePortal, validar };
+return { recuperar, generarTicket, consultar, descargar, descargarArchivoCrudo, generarToken, generarTokenSire, generarTokenLegacy, generarTokenPortal, consultarSesionPortal, descargarXmlComprobante, descargarXmlComprobantePortal, validar };
 };
