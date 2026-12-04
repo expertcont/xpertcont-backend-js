@@ -4,6 +4,7 @@ const { descargarComprobanteCpe } = require('../../../../services/cpe/consultacp
 const { obtenerTokenPortalCpe } = require('../../../../services/cpe/loginPortalSunat.service');
 const { resumirToken } = require('../../../../services/cpe/diagnosticoSunat');
 const { obtenerTokenSireLegacy } = require('../../../../services/sire/sireLegacyToken.service');
+const descargarXmlApiPeru = require('../../../../services/cpe/apiperuXml.service');
 // Puertos inyectados: la aplicacion no conoce Express, PostgreSQL ni Comercial.
 module.exports = ({ propuestas: repo, comprasSistema, tickets, sunat, leerArchivo, tokenPortal = obtenerTokenPortalCpe }) => {
 const fallo = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
@@ -280,5 +281,11 @@ const descargarXmlComprobantePortal = async (entrada) => {
     throw Object.assign(error, { statusCode: error.statusCode || 502, mensajePublico: error.mensajePublico || `SUNAT no devolvio el XML con el token portal: ${error.message}` });
   }
 };
-return { recuperar, generarTicket, consultar, descargar, descargarArchivoCrudo, generarToken, generarTokenSire, generarTokenLegacy, generarTokenPortal, consultarSesionPortal, descargarXmlComprobante, descargarXmlComprobantePortal, validar };
+const descargarXmlComprobanteTercero = async entrada => {
+  const p = validar(entrada);
+  return descargarXmlApiPeru({idAnfitrion:p.idAnfitrion, documentoId:p.documentoId,
+    rucEmisor:String(entrada.ruc_emisor || '').trim(), tipo:String(entrada.tipo_comprobante || ''),
+    serie:entrada.serie, numero:entrada.numero});
+};
+return { recuperar, generarTicket, consultar, descargar, descargarArchivoCrudo, generarToken, generarTokenSire, generarTokenLegacy, generarTokenPortal, consultarSesionPortal, descargarXmlComprobante, descargarXmlComprobantePortal, descargarXmlComprobanteTercero, validar };
 };
