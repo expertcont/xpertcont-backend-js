@@ -27,3 +27,6 @@ POST {{baseUrl}}/comercial/gre/{{anfitrion}}/{{invitado}}/{{empresa}}/compras/po
 
 ### 6. Obtener XML con el token portal vigente (usar cache_id del resultado anterior)
 GET {{baseUrl}}/comercial/gre/{{anfitrion}}/{{invitado}}/{{empresa}}/compras/cache/{{idCache}}/xml
+
+### 7. Alternativa manual: obtener XML mediante ApiPeru (2 consultas del plan)
+POST {{baseUrl}}/comercial/gre/{{anfitrion}}/{{invitado}}/{{empresa}}/compras/cache/{{idCache}}/xml-tercero

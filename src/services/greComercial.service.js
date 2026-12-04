@@ -175,7 +175,7 @@ function crearServicio(pool,opciones = {}) {
       throw e;
     }
   }
-  async function xmlCompraCache(ctx,id) {
+  async function xmlCompraCache(ctx,id,tercero=false) {
     await acceso(ctx);
     exigir(/^[1-9]\d{0,18}$/.test(String(id)), 'Selecciona una factura válida.');
     const {rows}=await pool.query(`SELECT h.periodo AS sire_periodo,p.id_cache::text AS cache_id,
@@ -187,6 +187,13 @@ function crearServicio(pool,opciones = {}) {
       AND h.activa AND h.estado='COMPLETA' AND p.tipo_comprobante='01'`,[ctx.usuario,ctx.empresa,id]);
     exigir(rows.length===1,'La factura ya no está en la caché activa de esta empresa. Busca nuevamente.',409);
     const documento=rows[0];
+    let resultado;
+    if(tercero){
+      const descargarTercero=opciones.descargarXmlTercero || require('./cpe/apiperuXml.service');
+      const data=await descargarTercero({idAnfitrion:ctx.usuario,documentoId:ctx.empresa,
+        rucEmisor:documento.prov_doc,tipo:documento.doc_cod,serie:documento.doc_serie,numero:documento.doc_numero});
+      resultado={nombre_archivo:data.nombre_archivo,contenido:data.archivo};
+    }else{
     // Reusa la sesion portal compartida con SIRE Compras. El servicio existente
     // reutiliza la sesión guardada por titular/empresa, sin iniciar otro login.
     // El JWT no se devuelve al navegador comercial.
@@ -194,11 +201,12 @@ function crearServicio(pool,opciones = {}) {
     const tokenPortal=await obtenerPortal({idAnfitrion:ctx.usuario,documentoId:ctx.empresa,soloCache:true});
     exigir(estadoTokenPortal(tokenPortal).disponible,'El token portal venció o no tiene vigencia válida. Verifica la sesión y vuelve a intentar.',409);
     const descargarXml=opciones.descargarXml || require('./cpe/consultacpe.service').descargarComprobanteCpe;
-    const resultado=await descargarXml({
+    resultado=await descargarXml({
       ruc:documento.prov_doc,tipo:documento.doc_cod,serie:documento.doc_serie,numero:documento.doc_numero,
       formato:'xml',idAnfitrion:ctx.usuario,documentoId:ctx.empresa,
       tokenAutorizacion:tokenPortal,origenToken:'portal_cache',
     });
+    }
     exigir(Buffer.isBuffer(resultado.contenido) && resultado.contenido.length<=2*1024*1024,'El XML supera el límite de 2 MB o no es válido.',422);
     let xml;
     try {xml=new TextDecoder('utf-8',{fatal:true}).decode(resultado.contenido);}

@@ -95,6 +95,20 @@ test('XML comercial solo descarga una factura de la cache activa autorizada',asy
   assert.ok(llamadas[1].sql.includes("h.activa AND h.estado='COMPLETA'"));
 });
 
+test('XML comercial por terceros usa la factura autorizada sin requerir sesión portal',async()=>{
+  const pool={query:async(sql,values)=>{
+    if(sql.includes('FROM mad_usuariocontabilidad c'))return {rows:[{razon_social:'Empresa'}]};
+    assert.deepEqual(values,[ctx.usuario,ctx.empresa,'91']);
+    return {rows:[factura]};
+  }};
+  const service=crearServicio(pool,{tokenPortal:()=>assert.fail('No debe consultar el portal'),descargarXmlTercero:async p=>{
+    assert.deepEqual(p,{idAnfitrion:ctx.usuario,documentoId:ctx.empresa,rucEmisor:factura.prov_doc,tipo:factura.doc_cod,serie:factura.doc_serie,numero:factura.doc_numero});
+    return {archivo:Buffer.from('<Invoice/>'),nombre_archivo:'tercero.xml'};
+  }});
+  const resultado=await service.xmlCompraCache(ctx,'91',true);
+  assert.equal(resultado.xml,'<Invoice/>');assert.equal(resultado.nombre_archivo,'tercero.xml');
+});
+
 test('consulta de sesion informa vigencia sin exponer JWT ni generar login',async()=>{
   const token=`e30.${Buffer.from(JSON.stringify({exp:Math.floor(Date.now()/1000)+3600})).toString('base64url')}.prueba`;
   const service=crearServicio({query:async()=>({rows:[{}]})},{tokenPortal:async args=>{

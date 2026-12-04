@@ -15,6 +15,7 @@ const ejecutar = (accion) => async (req,res) => {
     if (accion === 'sesionPortalCompras') data = await service.sesionPortalCompras(ctx);
     if (accion === 'generarSesionPortalCompras') data = await service.sesionPortalCompras(ctx,true);
     if (accion === 'xmlCompraCache') data = await service.xmlCompraCache(ctx,req.params.id_cache);
+    if (accion === 'xmlCompraCacheTercero') data = await service.xmlCompraCache(ctx,req.params.id_cache,true);
     if (accion === 'actualizarCompras') data = await service.actualizarCompras(ctx,req.body);
     if (accion === 'consultarCargaCompras') data = await service.consultarCargaCompras(ctx,req.params.id_carga);
     if (accion === 'crear') data = await service.guardar(ctx,req.body);

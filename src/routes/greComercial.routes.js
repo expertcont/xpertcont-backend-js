@@ -8,6 +8,7 @@ router.get(`${base}/compras/cache`,ejecutar('comprasCache'));
 router.get(`${base}/compras/portal/sesion`,ejecutar('sesionPortalCompras'));
 router.post(`${base}/compras/portal/sesion`,ejecutar('generarSesionPortalCompras'));
 router.get(`${base}/compras/cache/:id_cache/xml`,ejecutar('xmlCompraCache'));
+router.post(`${base}/compras/cache/:id_cache/xml-tercero`,ejecutar('xmlCompraCacheTercero'));
 router.get(`${base}/compras/cargas/:id_carga`,ejecutar('consultarCargaCompras'));
 router.get(`${base}/guias`,ejecutar('listado'));
 router.post(`${base}/guias`,ejecutar('crear'));
