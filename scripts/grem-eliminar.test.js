@@ -20,16 +20,15 @@ function setup(options = {}) {
   vm.runInNewContext(source, context);
   return { run: () => context.module.exports.eliminarUltimaGrem(args), calls, released: () => released };
 }
-test('last unsent guide: unlock references, invalidate files, delete and decrement atomically', async () => {
+test('last unsent guide: unlock references, delete and decrement atomically', async () => {
   const s = setup(); await s.run();
   const sql = s.calls.map(c => c.sql);
   assert.match(sql[1], /pg_advisory_xact_lock/);
   const references = sql.findIndex(x => x.startsWith('UPDATE public.mve_transventa'));
-  const invalidate = sql.findIndex(x => x.includes('INSERT INTO public.mve_transgrem_archivo_invalidado'));
   const details = sql.findIndex(x => x.startsWith('DELETE FROM public.mve_transgremdet'));
   const head = sql.findIndex(x => x.startsWith('DELETE FROM public.mve_transgrem WHERE'));
   const control = sql.findIndex(x => x.startsWith('UPDATE public.mve_ventaseriectrl'));
-  assert.ok(references < invalidate && invalidate < details && details < head && head < control);
+  assert.ok(references < details && details < head && head < control);
   assert.match(sql[references], /tv.periodo = d.r_periodo/);
   assert.match(sql[references], /tv.grem_numero = \$5/);
   assert.doesNotMatch(sql.find(x => x.includes('AS ultimo')), /periodo =/);
@@ -37,7 +36,6 @@ test('last unsent guide: unlock references, invalidate files, delete and decreme
 });
 for (const [label, options] of [
   ['already sent', { guia: { vfirmado: 'hash' } }],
-  ['uncertain attempt', { guia: { sunat_envio_iniciado_at: '2026-12-05' } }],
   ['legacy uncertain attempt', { guia: { glosa: 'Pendiente de envio a SUNAT' } }],
   ['not last across months', { estado: { ultimo: '3', control: '3', coincidencias: '1' } }],
   ['control ahead', { estado: { ultimo: '2', control: '3', coincidencias: '1' } }],

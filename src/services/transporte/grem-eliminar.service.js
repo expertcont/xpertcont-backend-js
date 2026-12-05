@@ -13,12 +13,12 @@ const eliminarUltimaGrem = async ({ idUsuario, documentoId, periodo, serie, nume
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))',
       [JSON.stringify([idUsuario, documentoId]), `31:${serie}`]);
     const key = [idUsuario, documentoId, periodo, serie, numero];
-    const { rows } = await client.query(`SELECT vfirmado, glosa, sunat_envio_iniciado_at
+    const { rows } = await client.query(`SELECT vfirmado, glosa
       FROM public.mve_transgrem WHERE id_usuario = $1 AND documento_id = $2
         AND periodo = $3 AND cod = '31' AND serie = $4 AND numero = $5 FOR UPDATE`, key);
     const guia = rows[0];
     if (!guia) throw fallo('La GREM ya no existe.', 404);
-    if (guia.vfirmado || guia.sunat_envio_iniciado_at || /pendiente de envio a sunat/i.test(guia.glosa || '')) {
+    if (guia.vfirmado || /pendiente de envio a sunat/i.test(guia.glosa || '')) {
       throw fallo('No se puede eliminar una GREM enviada o con un intento de envio a SUNAT. Verifique su estado.');
     }
     await client.query(`SELECT r_numero FROM public.mve_ventaseriectrl
@@ -50,9 +50,6 @@ const eliminarUltimaGrem = async ({ idUsuario, documentoId, periodo, serie, nume
         AND tv.id_usuario = d.id_usuario AND tv.documento_id = d.documento_id AND tv.periodo = d.r_periodo
         AND tv.r_cod = d.r_cod AND tv.r_serie = d.r_serie AND tv.r_numero = d.r_numero AND tv.elemento = 1
         AND tv.grem_cod = '31' AND tv.grem_serie = $4 AND tv.grem_numero = $5`, [...key, ctrlModUs || null]);
-    await client.query(`INSERT INTO public.mve_transgrem_archivo_invalidado (documento_id, serie, numero)
-      VALUES ($1::varchar, $2::varchar, $3::numeric) ON CONFLICT (documento_id, serie, numero)
-      DO UPDATE SET eliminado_at = CURRENT_TIMESTAMP`, [documentoId, serie, numero]);
     for (const tabla of ['mve_transgremdet', 'mve_transgrem']) {
       await client.query(`DELETE FROM public.${tabla} WHERE id_usuario = $1 AND documento_id = $2
         AND periodo = $3 AND cod = '31' AND serie = $4 AND numero = $5`, key);

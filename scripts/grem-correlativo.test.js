@@ -60,11 +60,3 @@ test('arbitrary number cannot create a new guide', async () => {
   const { api } = load(async () => ({ rows: [], rowCount: 0 }));
   await assert.rejects(api.guardarGremTransporteLocal({ ...args, payload: { guia: { numero: '00000002' }, detalles: [] } }), /no existe/);
 });
-
-test('SUNAT attempt is persisted before committing the reserved guide', async () => {
-  const { api, calls } = load(async sql => ({ rows: sql.includes('AS siguiente') ? [{ siguiente: '126' }] : [], rowCount: 0 }));
-  await api.guardarGremTransporteLocal({ ...args, payload: { guia: {}, detalles: [] }, iniciarEnvio: true });
-  const attempt = calls.findIndex(c => c.sql.includes('SET sunat_envio_iniciado_at'));
-  assert.ok(attempt > calls.findIndex(c => c.sql.includes('INSERT INTO public.mve_transgrem AS')));
-  assert.ok(attempt < calls.findIndex(c => c.sql === 'COMMIT'));
-});

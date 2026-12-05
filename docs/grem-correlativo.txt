@@ -31,41 +31,11 @@ Antes de produccion, probar con PostgreSQL de pruebas: dos emisiones paralelas
 sobre una serie nueva, cambio de mes/ano, fallo durante insercion y reintento
 SUNAT. Las pruebas locales no sustituyen estas pruebas de integracion.
 
-Eliminacion de ultima GREM (actualizacion 2026-12-05)
-
-ANTES de desplegar backend/frontend ejecutar docs/sql/grem_eliminar_ultima.sql.
-Agrega sunat_envio_iniciado_at y una tabla de invalidacion de archivos. La
-migracion es idempotente y no elimina ni renumera documentos. Tambien es
-necesaria para los endpoints de PDF, envio a SUNAT y descarga publica GREM.
-
-DELETE /mve_transventa/grem recibe id_anfitrion, documento_id, periodo, serie,
-numero e id_invitado. Solo acepta una guia cuyo numero sea el mayor de toda la
-serie y coincida numericamente con mve_ventaseriectrl. Rechaza numeros repetidos
-en distintos periodos y discrepancias del control. No modifica facturas.
-
-Bloquea la misma serie que el guardado y la generacion PDF, valida la cabecera
-y las referencias SUNAT, libera las encomiendas por sus propios periodos,
-invalida descargas, borra detalle/cabecera y retrocede el control una posicion.
-Todo se confirma o revierte en una misma transaccion. Si el control no existe
-no se adivina ni modifica: se rechaza la eliminacion.
-
-El intento de envio se registra ANTES de salir a SUNAT y se conserva incluso
-si ocurre un timeout o se edita la glosa. No se elimina una guia con ese marcador,
-con vfirmado o con encomiendas firmadas. Los intentos anteriores al despliegue
-solo pueden detectarse por los datos conservados: vfirmado y la glosa pendiente.
-No existe recuperacion retroactiva de intentos cuyo rastro historico se perdio.
-
-La invalidacion se aplica al enlace publico /descargas: devuelve HTTP 410 hasta
-que se regenere correctamente el archivo del numero reutilizado. PDF y eliminacion
-usan el mismo bloqueo para evitar reactivar un archivo mientras se elimina.
-Una guia eliminada no puede regenerarse usando su antigua identidad guardada.
-No hay API disponible para borrar el archivo fisico en el VPS: enlaces antiguos
-que ya apunten directamente a la IP y copias descargadas quedan fuera de este
-control. Tampoco se garantiza revocar redirecciones ya almacenadas en caches.
-
-Validacion: 24 pruebas locales con dobles de DB/servicio, sintaxis de backend y
-ESLint de GremPage/GremList. La migracion NO fue ejecutada en una base real.
-Antes de produccion probar en PostgreSQL: borrar numero 2 no enviado, rechazo
-si existe numero 3 en otro mes, rollback ante fallo, emision simultanea con
-eliminacion, intento SUNAT incierto y PDF concurrente. Desplegar los cambios
-solo despues de aplicar y verificar la migracion.
+Eliminacion de ultima GREM (version simplificada)
+No requiere migraciones, tablas ni columnas nuevas. El backend valida que la
+GREM no este enviada ni marcada como pendiente de envio en la glosa existente,
+que sea la ultima de todos los periodos y que coincida con mve_ventaseriectrl.
+Bajo el mismo bloqueo por serie libera las encomiendas, borra detalle/cabecera
+y retrocede el control una posicion, en una unica transaccion.
+No borra ni invalida los archivos PDF/XML del servidor externo.
+No se ha modificado el esquema ni los datos de la base real.
