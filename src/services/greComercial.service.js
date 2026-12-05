@@ -368,12 +368,16 @@ function crearServicio(pool,opciones = {}) {
   async function insertar(db, table, data) {
     // Nombres proceden solo de objetos construidos en este servicio, nunca de req.body.
     const columns = Object.keys(data);
-    await db.query(`INSERT INTO ${table} (${columns.join(',')}) VALUES (${columns.map((_,i)=>`$${i+1}`).join(',')})`, Object.values(data));
+    try {
+      await db.query(`INSERT INTO ${table} (${columns.join(',')}) VALUES (${columns.map((_,i)=>`$${i+1}`).join(',')})`, Object.values(data));
+    } catch(err) {err.tablaGre=table;throw err;}
   }
   async function guardar(ctx, body, key = null) {
     const db = await pool.connect();
+    let etapa='INICIO';
     try {
       await db.query('BEGIN');
+      etapa='ACCESO_Y_ESQUEMA';
       await acceso(ctx, db);
       exigir(await extensiones(db), 'Falta aplicar el esquema GRE comercial.', 503);
       const reloj = (await db.query("SELECT (now() AT TIME ZONE 'America/Lima')::date::text AS fecha,(now() AT TIME ZONE 'America/Lima')::time::text AS hora,now()::text AS control")).rows[0];
@@ -386,8 +390,10 @@ function crearServicio(pool,opciones = {}) {
         exigir(anterior.editable, 'Solo se pueden editar guías comerciales adicionales pendientes sin envío.', 409);
         exigir(body.version === anterior.version, 'La guía cambió. Cierra y vuelve a abrirla antes de guardar.', 409);
       }
+      etapa='VALIDACION';
       const form = validarFormulario(body, anterior?.fecha_emision || reloj.fecha);
       if (anterior) exigir(form.cabecera.serie === anterior.serie, 'La serie no puede modificarse.');
+      etapa='CATALOGOS';
       const motivos = await db.query("SELECT 1 FROM mve_gre_catalogo WHERE catalogo='20' AND codigo=$1 AND activo", [form.cabecera.guia_motivo_id]);
       exigir(motivos.rows.length, 'Selecciona un motivo del catálogo.');
       for (const ubigeo of [form.cabecera.partida_ubigeo,form.cabecera.llegada_ubigeo]) {
@@ -402,11 +408,14 @@ function crearServicio(pool,opciones = {}) {
         const encontrados = await db.query(`SELECT id_producto FROM mst_producto WHERE id_usuario=$1 AND documento_id=$2 AND id_producto=ANY($3::varchar[])`,[ctx.usuario,productoDocumento,productos]);
         exigir(encontrados.rows.length===productos.length,'Uno de los productos no pertenece al catálogo de esta empresa.');
       }
+      etapa='SERIE';
       exigir((await db.query(`SELECT 1 FROM mad_seguridad_serie WHERE id_usuario=$1 AND documento_id=$2
         AND id_invitado=$3 AND r_cod='09' AND r_serie=$4`, [ctx.usuario,ctx.empresa,ctx.actor,form.cabecera.serie])).rows.length, 'No tienes asignada esta serie GRE.',403);
+      etapa='FACTURAS_ORIGEN';
       const documentos = await snapshot(db,ctx,form.documentos,anterior?.documentos);
       let identidad;
       if (key) {
+        etapa='ACTUALIZAR_CABECERA';
         identidad = {id_usuario:ctx.usuario,documento_id:ctx.empresa,...key};
         const update = {...form.cabecera,ctrl_mod_us:ctx.actor};
         const columns = Object.keys(update);
@@ -414,18 +423,25 @@ function crearServicio(pool,opciones = {}) {
         await db.query(`DELETE FROM mve_gredet WHERE ${keyWhere}`,keyValues(ctx,key));
         await db.query(`DELETE FROM mve_gre_doc WHERE ${keyWhere}`,keyValues(ctx,key));
       } else {
+        etapa='CORRELATIVO';
         const numero = (await db.query("SELECT fve_correl_siguiente($1,$2,'09',$3) AS numero",[ctx.usuario,ctx.empresa,form.cabecera.serie])).rows[0].numero;
         exigir(/^\d{7}$/.test(numero),'El correlativo GRE no tiene el formato esperado.',409);
         identidad = {id_usuario:ctx.usuario,documento_id:ctx.empresa,periodo:reloj.fecha.slice(0,7),cod:'09',serie:form.cabecera.serie,numero};
+        etapa='INSERTAR_CABECERA';
         await insertar(db,'mve_gre',{...identidad,...form.cabecera,fecha_emision:reloj.fecha,hora_emision:reloj.hora,ctrl_crea:reloj.control,ctrl_crea_us:ctx.actor});
+        etapa='INSERTAR_ESTADO';
         await insertar(db,'mve_gre_envio',{...identidad,estado:'PENDIENTE'});
       }
+      etapa='INSERTAR_FACTURAS';
       for (const doc of documentos) {
         const {doc_item,doc_cod,doc_serie,doc_numero,prov_tipo_doc,prov_doc,prov_razon_social,fecha_emision,moneda,total,car_sunat,origen_dato} = doc;
         await insertar(db,'mve_gre_doc',{...identidad,doc_item,doc_cod,doc_serie,doc_numero,prov_tipo_doc,prov_doc,prov_razon_social,fecha_emision,moneda,total,car_sunat,origen_dato});
       }
+      etapa='INSERTAR_PRODUCTOS';
       for (const item of form.items) await insertar(db,'mve_gredet',{...identidad,...item,ctrl_crea:reloj.control,ctrl_crea_us:ctx.actor});
+      etapa='LEER_GUIA_GUARDADA';
       const result = await detalle(ctx,identidad,db,false);
+      etapa='COMPROBAR_REFERENCIAS';
       result.advertencias = [];
       for (const doc of documentos) {
         const repetidas = await db.query(`SELECT DISTINCT d.serie,d.numero FROM mve_gre_doc d JOIN mve_gre_envio e
@@ -435,9 +451,14 @@ function crearServicio(pool,opciones = {}) {
         [ctx.usuario,ctx.empresa,doc.prov_doc,doc.doc_cod,doc.doc_serie,doc.doc_numero,identidad.periodo,identidad.cod,identidad.serie,identidad.numero]);
         if (repetidas.rows.length) result.advertencias.push(`La factura ${doc.doc_serie}-${doc.doc_numero} del proveedor ${doc.prov_doc} también figura en ${repetidas.rows.map((r)=>`${r.serie}-${r.numero}`).join(', ')}.`);
       }
+      etapa='CONFIRMAR';
       await db.query('COMMIT');
       return result;
-    } catch (err) { await db.query('ROLLBACK'); throw err; }
+    } catch (err) {
+      await db.query('ROLLBACK').catch(()=>{});
+      err.etapaGre=etapa;
+      throw err;
+    }
     finally { db.release(); }
   }
   async function anular(ctx,key,version) {

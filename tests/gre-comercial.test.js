@@ -178,7 +178,12 @@ test('guarda tres proveedores distintos con período y fecha del servidor Lima',
 });
 test('una falla después de asignar el correlativo revierte toda la transacción',async()=>{
   const env=entorno({fallarItem:true});
-  await assert.rejects(env.service.guardar(ctx,formulario()),/Falla simulada/);
+  await assert.rejects(env.service.guardar(ctx,formulario()),err=>{
+    assert.match(err.message,/Falla simulada/);
+    assert.equal(err.etapaGre,'INSERTAR_PRODUCTOS');
+    assert.equal(err.tablaGre,'mve_gredet');
+    return true;
+  });
   assert.equal(env.contador(),0);
   assert.ok(env.consultas.some((q)=>q.sql==='ROLLBACK'));
   assert.ok(!env.consultas.some((q)=>q.sql==='COMMIT'));
