@@ -1,4 +1,4 @@
-﻿const pool = require('../db');
+const pool = require('../db');
 const fetch = require('node-fetch');
 const { toIsoDate: fechaInstanteLima, toIsoDateColumna } = require('../utils/formato');
 
@@ -1427,9 +1427,9 @@ const guardarGremTransporteLocal = async ({
       [JSON.stringify([idUsuario, documentoId]), `31:${gremSerie}`]);
     await client.query(`INSERT INTO public.mve_ventaseriectrl
       (id_usuario, documento_id, r_cod, r_serie, r_numero)
-      SELECT $1, $2, '31', $3, '00000000' WHERE NOT EXISTS (
-        SELECT 1 FROM public.mve_ventaseriectrl WHERE id_usuario = $1
-          AND documento_id = $2 AND r_cod = '31' AND r_serie = $3)`,
+      SELECT $1::varchar, $2::varchar, '31', $3::varchar, '00000000' WHERE NOT EXISTS (
+        SELECT 1 FROM public.mve_ventaseriectrl WHERE id_usuario = $1::varchar
+          AND documento_id = $2::varchar AND r_cod = '31' AND r_serie = $3::varchar)`,
     [idUsuario, documentoId, gremSerie]);
     await client.query(`SELECT r_numero FROM public.mve_ventaseriectrl
       WHERE id_usuario = $1 AND documento_id = $2 AND r_cod = '31'
