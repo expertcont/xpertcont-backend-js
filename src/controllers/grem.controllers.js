@@ -316,27 +316,33 @@ const obtenerVentasGremTransporte = async ({
   return result.rows;
 };
 
-const generarNumeroGremTransporte = async ({
-  idUsuario,
-  documentoId,
-  periodo,
-  serie,
-}) => {
-  const result = await pool.query(
-    `
-      SELECT LPAD((COALESCE(MAX(numero::integer), 0) + 1)::text, 8, '0') AS numero
-        FROM public.mve_transgrem
-       WHERE id_usuario = $1
-         AND documento_id = $2
-         AND periodo = $3
-         AND cod = '31'
-         AND serie = $4
-         AND numero ~ '^[0-9]+$'
-    `,
-    [idUsuario, documentoId, periodo, serie]
-  );
+// Preview only. Definitive allocation happens under a row lock while saving.
+const generarNumeroGremTransporte = async ({ idUsuario, documentoId, serie }, client = pool) => {
+  const { rows } = await client.query(`
+    SELECT GREATEST(
+      COALESCE((SELECT MAX(numero::numeric) FROM public.mve_transgrem
+        WHERE id_usuario = $1 AND documento_id = $2 AND cod = '31'
+          AND serie = $3 AND numero ~ '^[0-9]+$'), 0),
+      COALESCE((SELECT MAX(r_numero::numeric) FROM public.mve_ventaseriectrl
+        WHERE id_usuario = $1 AND documento_id = $2 AND r_cod = '31'
+          AND r_serie = $3 AND r_numero ~ '^[0-9]+$'), 0)
+    ) + 1 AS siguiente`, [idUsuario, documentoId, serie]);
+  const numero = String(rows[0].siguiente);
+  if (numero.length > 8) throw new Error('Se agoto el correlativo de ocho digitos de la serie GREM.');
+  return numero.padStart(8, '0');
+};
 
-  return result.rows[0]?.numero || '00000001';
+const obtenerSerieAgenciaGrem = async ({ idUsuario, documentoId, idPuntoVenta }) => {
+  const { rows } = await pool.query(`SELECT serie FROM public.mad_punto_venta
+    WHERE id_usuario = $1 AND documento_id = $2 AND id_punto_venta = $3`,
+  [idUsuario, documentoId, idPuntoVenta]);
+  const base = normalizarTexto(rows[0]?.serie);
+  if (!/^\d{1,4}$/.test(base)) {
+    const error = new Error('El punto de venta de emision no tiene una serie numerica valida configurada.');
+    error.statusCode = 400;
+    throw error;
+  }
+  return `V${base.padStart(4, '0').slice(-3)}`;
 };
 
 const validarPayloadGremMinimo = (guia = {}) => {
@@ -1184,6 +1190,12 @@ const generarPayloadGremTransporte = async ({
     items: detalles,
   };
 
+  if (!payload.guia.numero) {
+    payload.guia.serie = await obtenerSerieAgenciaGrem({
+      idUsuario, documentoId, idPuntoVenta: payload.guia.id_punto_venta,
+    });
+  }
+
   validarPayloadGremMinimo(payload.guia);
 
   return payload;
@@ -1251,15 +1263,6 @@ const grabarGremTransporte = async (req, res) => {
 
     const serie = normalizarSerieGremTransporte(payload.guia.serie);
     payload.guia.serie = serie;
-    const numero = payload.guia.numero || await generarNumeroGremTransporte({
-      idUsuario,
-      documentoId,
-      periodo,
-      serie,
-    });
-
-    payload.guia.numero = numero;
-
     await guardarGremTransporteLocal({
       periodo,
       idUsuario,
@@ -1269,13 +1272,14 @@ const grabarGremTransporte = async (req, res) => {
       grem: {
         codigo: '31',
         serie,
-        numero,
+        numero: payload.guia.numero,
         codigo_hash: null,
         respuesta_sunat_descripcion: req.body.guia?.observacion || 'GREM grabada localmente',
       },
       ctrlModUs: req.body.id_invitado || req.body.ctrl_mod_us || null,
     });
 
+    const numero = payload.guia.numero;
     return res.status(200).json({
       success: true,
       titulo_usuario: 'GREM grabada',
@@ -1410,12 +1414,40 @@ const guardarGremTransporteLocal = async ({
     grem.serie ||
     guia.serie;
 
-  const gremNumero =
+  let gremNumero =
     grem.numero ||
     guia.numero;
 
   try {
     await client.query('BEGIN');
+
+    // Serialize even the first issue of a series. This lock and the counter
+    // update live in the same transaction as header, details and references.
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))',
+      [JSON.stringify([idUsuario, documentoId]), `31:${gremSerie}`]);
+    await client.query(`INSERT INTO public.mve_ventaseriectrl
+      (id_usuario, documento_id, r_cod, r_serie, r_numero)
+      SELECT $1, $2, '31', $3, '00000000' WHERE NOT EXISTS (
+        SELECT 1 FROM public.mve_ventaseriectrl WHERE id_usuario = $1
+          AND documento_id = $2 AND r_cod = '31' AND r_serie = $3)`,
+    [idUsuario, documentoId, gremSerie]);
+    await client.query(`SELECT r_numero FROM public.mve_ventaseriectrl
+      WHERE id_usuario = $1 AND documento_id = $2 AND r_cod = '31'
+        AND r_serie = $3 FOR UPDATE`, [idUsuario, documentoId, gremSerie]);
+    if (!gremNumero) {
+      gremNumero = await generarNumeroGremTransporte({ idUsuario, documentoId, serie: gremSerie }, client);
+    } else {
+      const existente = await client.query(`SELECT 1 FROM public.mve_transgrem
+        WHERE id_usuario = $1 AND documento_id = $2 AND periodo = $3
+          AND cod = '31' AND serie = $4 AND numero = $5`,
+      [idUsuario, documentoId, periodo, gremSerie, gremNumero]);
+      if (!existente.rowCount) throw new Error('La GREM indicada no existe. Cree una guia sin numero para asignarlo automaticamente.');
+    }
+    await client.query(`UPDATE public.mve_ventaseriectrl SET r_numero =
+      GREATEST(COALESCE(NULLIF(r_numero, ''), '0')::numeric, $4::numeric)::text
+      WHERE id_usuario = $1 AND documento_id = $2 AND r_cod = '31' AND r_serie = $3`,
+    [idUsuario, documentoId, gremSerie, gremNumero]);
+
 
     /*
      * ======================================================
@@ -2088,6 +2120,8 @@ const guardarGremTransporteLocal = async ({
      * ======================================================
      */
     await client.query('COMMIT');
+    payload.guia.numero = gremNumero;
+    payload.guia.serie = gremSerie;
 
   } catch (error) {
 
@@ -2108,8 +2142,9 @@ const generarGremSunatTransporte = async (req, res) => {
   const documentoId = normalizarTexto(req.body.documento_id || req.body.p_documento_id);
   const encomiendas = normalizarEncomiendasGrem(req.body);
 
+  let payload;
   try {
-    const payload = await generarPayloadGremTransporte({
+    payload = await generarPayloadGremTransporte({
       periodo,
       idUsuario,
       documentoId,
@@ -2117,14 +2152,6 @@ const generarGremSunatTransporte = async (req, res) => {
       encomiendas,
     });
 
-    if (!payload.guia.numero) {
-      payload.guia.numero = await generarNumeroGremTransporte({
-        idUsuario,
-        documentoId,
-        periodo,
-        serie: normalizarSerieGremTransporte(payload.guia.serie),
-      });
-    }
     normalizarPayloadGremSunat(payload);
     const horaEmisionGrem = validarHoraEmisionGremSunat(payload);
 
@@ -2139,6 +2166,13 @@ const generarGremSunatTransporte = async (req, res) => {
       return res.status(200).json({ success: true, payload });
     }
 
+    await guardarGremTransporteLocal({
+      periodo, idUsuario, documentoId, encomiendas, payload,
+      grem: { codigo: '31', serie: payload.guia.serie, numero: payload.guia.numero,
+        codigo_hash: null, respuesta_sunat_descripcion: 'Pendiente de envio a SUNAT' },
+      ctrlModUs: req.body.id_invitado || req.body.ctrl_mod_us || null,
+    });
+
     const apiResponse = await fetch(`${SUNAT_API_BASE_URL}/gremsunat/trans`, {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -2150,7 +2184,7 @@ const generarGremSunatTransporte = async (req, res) => {
 
     if (!apiResponse.ok) {
       const errorNormalizado = normalizarErrorSunatTransporte(responseData, 'Error enviando GRE Transportista');
-      return res.status(apiResponse.status).json(errorNormalizado);
+      return res.status(apiResponse.status).json({ ...errorNormalizado, grem_serie: payload.guia.serie, grem_numero: payload.guia.numero });
     }
 
     const codigoHash = dataSunat.codigo_hash || dataSunat.hash || null;
@@ -2215,6 +2249,8 @@ const generarGremSunatTransporte = async (req, res) => {
   } catch (error) {
     return res.status(error.statusCode || 500).json({
       success: false,
+      grem_serie: payload?.guia?.serie,
+      grem_numero: payload?.guia?.numero,
       message: error.message || 'Error interno procesando GRE Transportista',
       mensaje_usuario: error.message || 'No se pudo procesar la GRE Transportista.',
     });

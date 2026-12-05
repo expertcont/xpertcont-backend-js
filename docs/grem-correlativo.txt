@@ -1,0 +1,32 @@
+GREM: serie y correlativo continuo
+
+La serie de las guias nuevas se deriva de mad_punto_venta.serie del punto de
+partida/emision: 0025 -> V025. Las guias existentes mantienen su identidad.
+El backend no utiliza ni modifica fve_genera01_correl/fve_genera02_correl.
+
+El guardado bloquea por usuario, empresa y serie (advisory transaction lock),
+crea el control si falta, bloquea sus filas y obtiene el siguiente numero del
+mayor entre mve_ventaseriectrl y todo el historico mve_transgrem. No filtra
+periodo. El control y la guia se guardan en una misma transaccion. El bloqueo
+advisory protege tambien la primera emision sin depender de una restriccion
+UNIQUE en la tabla de control. Otros emisores del mismo codigo/serie deben
+respetar este mismo protocolo de bloqueo.
+
+El PDF de una guia nueva usa un numero provisional sin consumir el control.
+Al guardar se vuelve a calcular. Antes del envio a SUNAT se guarda la guia;
+un fallo de red no libera ni reutiliza ese numero. La respuesta de error
+incluye la identidad guardada y la pantalla la conserva para reintentar.
+Si se pierde toda la respuesta HTTP, recuperar la guia del listado antes de
+reintentar como una nueva emision.
+
+Despliegue: backend y frontend juntos. No requiere ALTER TABLE ni nuevas
+funciones PostgreSQL. El contador se reconcilia automaticamente al emitir.
+Ejecutar docs/sql/grem_correlativo_diagnostico.sql (solo lectura) en la base
+vigente para revisar duplicados historicos y series compartidas. No renumerar
+los documentos ya emitidos. La revision local uso un respaldo de mayo 2025;
+no se ejecuto ninguna consulta ni migracion en produccion.
+
+Validacion local: node --test scripts/grem-correlativo.test.js (dobles de DB).
+Antes de produccion, probar con PostgreSQL de pruebas: dos emisiones paralelas
+sobre una serie nueva, cambio de mes/ano, fallo durante insercion y reintento
+SUNAT. Las pruebas locales no sustituyen estas pruebas de integracion.
