@@ -95,6 +95,7 @@ const {
 } = require('../controllers/transporte/transmanifiesto.controller');
 
 const {
+  eliminarGremTransporte,
   listarGremTransporte,
   obtenerUbigeosGremTransporte,
   grabarGremTransporte,
@@ -108,6 +109,7 @@ router.post('/mve_transventa/cpe', generarCPEexpertcontTransporte);
 router.get('/mve_transventa/grem/:periodo/:id_anfitrion/:documento_id', listarGremTransporte);
 router.get('/mve_transventa/grem/ubigeos/listado', obtenerUbigeosGremTransporte);
 
+router.delete('/mve_transventa/grem', eliminarGremTransporte);
 router.post('/mve_transventa/grem/grabar', grabarGremTransporte);
 router.post('/mve_transventa/grem/payload', responderPayloadGremTransporte);
 router.post('/mve_transventa/grem/pdf', generarGremPdfTransporte);

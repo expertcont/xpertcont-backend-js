@@ -1397,6 +1397,7 @@ const guardarGremTransporteLocal = async ({
   payload,
   grem,
   ctrlModUs,
+  iniciarEnvio = false,
 }) => {
   const client = await pool.connect();
 
@@ -2119,6 +2120,13 @@ const guardarGremTransporteLocal = async ({
      * 7. FINALIZAR TRANSACCION
      * ======================================================
      */
+    if (iniciarEnvio) {
+      await client.query(`UPDATE public.mve_transgrem
+        SET sunat_envio_iniciado_at = COALESCE(sunat_envio_iniciado_at, CURRENT_TIMESTAMP)
+        WHERE id_usuario = $1 AND documento_id = $2 AND periodo = $3
+          AND cod = '31' AND serie = $4 AND numero = $5`,
+      [idUsuario, documentoId, periodo, gremSerie, gremNumero]);
+    }
     await client.query('COMMIT');
     payload.guia.numero = gremNumero;
     payload.guia.serie = gremSerie;
@@ -2167,7 +2175,7 @@ const generarGremSunatTransporte = async (req, res) => {
     }
 
     await guardarGremTransporteLocal({
-      periodo, idUsuario, documentoId, encomiendas, payload,
+      periodo, idUsuario, documentoId, encomiendas, payload, iniciarEnvio: true,
       grem: { codigo: '31', serie: payload.guia.serie, numero: payload.guia.numero,
         codigo_hash: null, respuesta_sunat_descripcion: 'Pendiente de envio a SUNAT' },
       ctrlModUs: req.body.id_invitado || req.body.ctrl_mod_us || null,
@@ -2185,6 +2193,12 @@ const generarGremSunatTransporte = async (req, res) => {
     if (!apiResponse.ok) {
       const errorNormalizado = normalizarErrorSunatTransporte(responseData, 'Error enviando GRE Transportista');
       return res.status(apiResponse.status).json({ ...errorNormalizado, grem_serie: payload.guia.serie, grem_numero: payload.guia.numero });
+    }
+
+    if (dataSunat.ruta_pdf && dataSunat.ruta_pdf !== 'error') {
+      await pool.query(`DELETE FROM public.mve_transgrem_archivo_invalidado
+        WHERE documento_id = $1 AND serie = $2 AND numero = $3::numeric`,
+      [documentoId, payload.guia.serie, payload.guia.numero]);
     }
 
     const codigoHash = dataSunat.codigo_hash || dataSunat.hash || null;
@@ -2263,6 +2277,8 @@ const generarGremPdfTransporte = async (req, res) => {
   const documentoId = normalizarTexto(req.body.documento_id || req.body.p_documento_id);
   const encomiendas = normalizarEncomiendasGrem(req.body);
   
+  let archivoClient;
+  let archivoTransaccion = false;
   try {
     //console.log('generarPayloadGremTransporte body: ',req.body);
     const payload = await generarPayloadGremTransporte({
@@ -2273,6 +2289,24 @@ const generarGremPdfTransporte = async (req, res) => {
       encomiendas,
     });
 
+    archivoClient = await pool.connect();
+    await archivoClient.query('BEGIN');
+    archivoTransaccion = true;
+    await archivoClient.query('SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))',
+      [JSON.stringify([idUsuario, documentoId]), `31:${payload.guia.serie}`]);
+
+    if (payload.guia.numero) {
+      const existente = await archivoClient.query(`SELECT 1 FROM public.mve_transgrem
+        WHERE id_usuario = $1 AND documento_id = $2 AND periodo = $3
+          AND cod = '31' AND serie = $4 AND numero = $5`,
+      [idUsuario, documentoId, periodo, payload.guia.serie, payload.guia.numero]);
+      if (!existente.rowCount) {
+        const error = new Error('La GREM ya no existe. Actualice el listado antes de generar el PDF.');
+        error.statusCode = 409;
+        throw error;
+      }
+    }
+
     if (!payload.guia.numero) {
       //console.log('generarNumeroGremTransporte: ',!payload.guia.numero);
       payload.guia.numero = await generarNumeroGremTransporte({
@@ -2280,7 +2314,7 @@ const generarGremPdfTransporte = async (req, res) => {
         documentoId,
         periodo,
         serie: normalizarSerieGremTransporte(payload.guia.serie),
-      });
+      }, archivoClient);
     }
 
     normalizarPayloadGremSunat(payload);
@@ -2319,6 +2353,12 @@ const generarGremPdfTransporte = async (req, res) => {
       });
     }
 
+    await archivoClient.query(`DELETE FROM public.mve_transgrem_archivo_invalidado
+      WHERE documento_id = $1 AND serie = $2 AND numero = $3::numeric`,
+    [documentoId, payload.guia.serie, payload.guia.numero]);
+    await archivoClient.query('COMMIT');
+    archivoTransaccion = false;
+
     return res.status(200).json({
       success: true,
       titulo_usuario: 'PDF generado',
@@ -2336,11 +2376,38 @@ const generarGremPdfTransporte = async (req, res) => {
       mensaje_usuario: error.message || 'No se pudo generar el PDF de la GRE Transportista.',
       ruta_pdf: 'error',
     });
+  } finally {
+    if (archivoClient) {
+      try {
+        if (archivoTransaccion) await archivoClient.query('ROLLBACK');
+      } finally { archivoClient.release(); }
+    }
   }
 };
 
 
+const eliminarGremTransporte = async (req, res) => {
+  try {
+    const { eliminarUltimaGrem } = require('../services/transporte/grem-eliminar.service');
+    await eliminarUltimaGrem({
+      idUsuario: normalizarTexto(req.body.id_anfitrion || req.body.id_usuario),
+      documentoId: normalizarTexto(req.body.documento_id),
+      periodo: normalizarTexto(req.body.periodo),
+      serie: normalizarTexto(req.body.serie), numero: normalizarTexto(req.body.numero),
+      ctrlModUs: req.body.id_invitado || null,
+    });
+    return res.json({ success: true, mensaje_usuario: 'Ultima GREM eliminada. Las encomiendas vuelven a estar disponibles.' });
+  } catch (error) {
+    const migracion = ['42P01', '42703'].includes(error.code);
+    return res.status(migracion ? 503 : error.statusCode || 500).json({
+      success: false, mensaje_usuario: migracion
+        ? 'Falta aplicar la migracion grem_eliminar_ultima.sql en la base de datos.' : error.message,
+    });
+  }
+};
+
 module.exports = {
+  eliminarGremTransporte,
   listarGremTransporte,
   obtenerUbigeosGremTransporte,
   grabarGremTransporte,
