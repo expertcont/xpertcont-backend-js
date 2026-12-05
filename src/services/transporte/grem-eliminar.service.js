@@ -36,12 +36,8 @@ const eliminarUltimaGrem = async ({ idUsuario, documentoId, periodo, serie, nume
     if (Number(actual.ultimo) !== Number(numero) || Number(actual.control) !== Number(numero) || Number(actual.coincidencias) !== 1) {
       throw fallo('Solo se puede eliminar la ultima GREM de la serie, sin duplicados y con el control de correlativo coincidente.');
     }
-    const firmadas = await client.query(`SELECT 1 FROM public.mve_transventa tv
-      JOIN public.mve_transgremdet d ON tv.id_usuario = d.id_usuario AND tv.documento_id = d.documento_id
-        AND tv.periodo = d.r_periodo AND tv.r_cod = d.r_cod AND tv.r_serie = d.r_serie AND tv.r_numero = d.r_numero
-      WHERE d.id_usuario = $1 AND d.documento_id = $2 AND d.periodo = $3 AND d.cod = '31'
-        AND d.serie = $4 AND d.numero = $5 AND COALESCE(tv.grem_vfirmado, '') <> '' LIMIT 1`, key);
-    if (firmadas.rowCount) throw fallo('Una encomienda vinculada registra envio a SUNAT. No se puede eliminar.');
+    // SUNAT deletion eligibility belongs to the GREM header, not the sale.
+    // Only clear the reference to this guide; preserve the shipment's CPE data.
     await client.query(`UPDATE public.mve_transventa tv SET grem_cod = NULL, grem_serie = NULL,
       grem_numero = NULL, grem_vfirmado = NULL, grem_cdr_descripcion = NULL,
       ctrl_mod = CURRENT_TIMESTAMP, ctrl_mod_us = COALESCE($6::varchar, tv.ctrl_mod_us)

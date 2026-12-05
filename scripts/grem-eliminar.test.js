@@ -40,7 +40,6 @@ for (const [label, options] of [
   ['not last across months', { estado: { ultimo: '3', control: '3', coincidencias: '1' } }],
   ['control ahead', { estado: { ultimo: '2', control: '3', coincidencias: '1' } }],
   ['duplicate historical number', { estado: { ultimo: '2', control: '2', coincidencias: '2' } }],
-  ['signed linked shipment', { linkedSigned: true }],
   ['already deleted', { missing: true }],
 ]) {
   test(`refuses ${label} without deletion`, async () => {
@@ -54,4 +53,15 @@ test('failure deleting header rolls everything back', async () => {
   await assert.rejects(s.run(), /database failure/);
   assert.equal(s.calls.at(-1).sql, 'ROLLBACK');
   assert.ok(!s.calls.some(c => c.sql === 'COMMIT'));
+});
+
+test('linked shipment state does not block an unsent GREM; only guide references are cleared', async () => {
+  const s = setup({ linkedSigned: true });
+  await s.run();
+  assert.ok(!s.calls.some(c => c.sql.includes('SELECT 1 FROM public.mve_transventa')));
+  const update = s.calls.find(c => c.sql.startsWith('UPDATE public.mve_transventa')).sql;
+  const setClause = update.split('FROM public.mve_transgremdet')[0];
+  assert.doesNotMatch(setClause, /(?:^|[\s,])(?:vfirmado|estado_sunat|r_numero|r_monto_total)\s*=/);
+  assert.match(update, /tv.grem_numero = \$5/);
+  assert.equal(s.calls.at(-1).sql, 'COMMIT');
 });
