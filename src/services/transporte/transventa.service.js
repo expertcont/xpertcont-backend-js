@@ -9,6 +9,7 @@
 const { normalizarTexto } = require('../../utils/texto');
 const repository = require('../../repositories/transporte/transventa.repository');
 const boletoService = require('./boleto.service');
+const { validarCobros } = require('../../utils/transporteCobros');
 
 // ---------------------------------------------------------------------------
 // Reglas transversales
@@ -96,7 +97,8 @@ const crearVentaTrans = async (reqBody) => {
 
   if (tipoOperacionBody === 'E') {
     try {
-      const dataEncomienda = { ...reqBody };
+      const cobros = validarCobros(reqBody);
+      const dataEncomienda = { ...reqBody, ...(cobros || {}) };
       const fechaServidor = await repository.obtenerFechaServidorLima();
 
       if (fechaServidor) {
@@ -133,7 +135,7 @@ const crearVentaTrans = async (reqBody) => {
     } catch (error) {
       console.error('Error al crear encomienda de transporte:', error);
 
-      return { status: 500, body: { success: false, message: error.message || 'Error interno del servidor' } };
+      return { status: error.status || 500, body: { success: false, message: error.message || 'Error interno del servidor' } };
     }
   }
 
@@ -373,6 +375,7 @@ const actualizarVentaTrans = async (reqBody) => {
         porc_igv,
       };
 
+    validarCobros(reqBody, operacionActual);
     const rows = await repository.actualizarOperacion({
       periodo,
       idUsuarioFinal,
@@ -441,7 +444,7 @@ const actualizarVentaTrans = async (reqBody) => {
     console.error('Error al actualizar operacion de transporte:', error);
 
     return {
-      status: 500,
+      status: error.status || 500,
       body: {
         success: false,
         message: error.message || 'Error interno del servidor'

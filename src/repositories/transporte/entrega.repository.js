@@ -104,11 +104,18 @@ const registrarEntregaQuery = async ({
   entregaNombres,
   entregaCtrlUs,
   entregaContra,
+  medioPagoDestino,
 }) => {
+  const { normalizarMedio } = require('../../utils/transporteCobros');
+  const medio = normalizarMedio(medioPagoDestino);
+  if (medio !== 'EFECTIVO' && process.env.TRANSPORTE_COBROS_V2 !== 'true') {
+    throw Object.assign(new Error('Los pagos electronicos aun no estan habilitados para grabar.'), { status: 409 });
+  }
   const result = await pool.query(
     `
       UPDATE mve_transventa
          SET entrega_fecha = (now() AT TIME ZONE 'America/Lima')::timestamp(5),
+             medio_pago_destino = CASE WHEN UPPER(REPLACE(COALESCE(condicion_pago,''),'_','')) = 'PORCOBRAR' THEN $12 ELSE medio_pago_destino END,
              entrega_documento_id = COALESCE($8, entrega_documento_id),
              entrega_nombres = COALESCE($9, entrega_nombres),
              entrega_ctrl_us = $10,
@@ -138,6 +145,7 @@ const registrarEntregaQuery = async ({
       entregaNombres,
       entregaCtrlUs,
       entregaContra,
+      medio,
     ]
   );
   return result.rows;

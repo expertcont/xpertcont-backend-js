@@ -49,12 +49,26 @@ const obtenerFechaServidorLima = async () => {
 // Grabar encomienda mediante la funcion PostgreSQL. Devuelve el jsonb que
 // devuelve la funcion.
 const grabarEncomienda = async (dataEncomienda) => {
-  const result = await pool.query(
-    'SELECT public.fve_transventa_grabar_encomienda($1::jsonb) AS data',
-    [dataEncomienda]
-  );
-
-  return result.rows[0]?.data || null;
+  const tieneCobros = Object.prototype.hasOwnProperty.call(dataEncomienda, 'r_monto_adelanto');
+  if (!tieneCobros) {
+    const result = await pool.query('SELECT public.fve_transventa_grabar_encomienda($1::jsonb) AS data', [dataEncomienda]);
+    return result.rows[0]?.data || null;
+  }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await client.query('SELECT public.fve_transventa_grabar_encomienda($1::jsonb) AS data', [dataEncomienda]);
+    const row = result.rows[0]?.data;
+    if (!row) throw new Error('No se obtuvo la encomienda creada.');
+    const actualizado = await client.query(`UPDATE public.mve_transventa SET r_monto_adelanto=$8, medio_pago_origen=$9, medio_pago_destino=$10
+      WHERE periodo=$1 AND id_usuario=$2 AND documento_id=$3 AND r_cod=$4 AND r_serie=$5 AND r_numero=$6 AND elemento=$7`,
+      [row.periodo,row.id_usuario,row.documento_id,row.r_cod,row.r_serie,row.r_numero,row.elemento,
+       dataEncomienda.r_monto_adelanto,dataEncomienda.medio_pago_origen,dataEncomienda.medio_pago_destino]);
+    if (actualizado.rowCount !== 1) throw new Error('No se pudo asociar el cobro a la encomienda creada.');
+    await client.query('COMMIT');
+    return { ...row, r_monto_adelanto:dataEncomienda.r_monto_adelanto, medio_pago_origen:dataEncomienda.medio_pago_origen, medio_pago_destino:dataEncomienda.medio_pago_destino };
+  } catch(error) { await client.query('ROLLBACK'); throw error; }
+  finally { client.release(); }
 };
 
 // Lee la operacion recien creada con la proyeccion normalizada, la misma que
@@ -230,7 +244,7 @@ const obtenerEstadoSunat = async ({
   periodo, id_usuario, documento_id, r_cod, r_serie, r_numero, elemento,
 }) => {
   const query = `
-      SELECT tipo_operacion, numero_rdi, r_vfirmado
+      SELECT tipo_operacion, numero_rdi, r_vfirmado, r_monto_total, r_monto_adelanto, medio_pago_origen, medio_pago_destino, condicion_pago, entrega_fecha
         FROM mve_transventa
        WHERE periodo = $1
          AND id_usuario = $2

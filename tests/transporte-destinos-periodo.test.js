@@ -47,6 +47,7 @@ test('opciones del periodo son opcionales y no cambian el contrato del listado a
   const service = cargar('../src/services/transporte/transventa.service.js', {
     '../../utils/texto': { normalizarTexto: (value) => String(value || '').trim() },
     './boleto.service': {},
+    '../../utils/transporteCobros': require('../src/utils/transporteCobros'),
     '../../repositories/transporte/transventa.repository': {
       obtenerOperaciones: async () => [],
       obtenerDestinosPeriodo: async (values) => { consultasDestinos++; filtros = values; return destinos; },

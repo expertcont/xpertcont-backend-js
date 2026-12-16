@@ -154,6 +154,7 @@ const registrarEntregaEncomienda = async (body = {}) => {
       entregaNombres: entrega_nombres,
       entregaCtrlUs: entregaCtrlUsFinal,
       entregaContra: entregaContraFinal,
+      medioPagoDestino: body.medio_pago_destino,
     });
 
     if (rows.length === 0) {
@@ -198,7 +199,7 @@ const registrarEntregaEncomienda = async (body = {}) => {
     console.error('Error al registrar entrega de encomienda:', error);
 
     return {
-      status: 500,
+      status: error.status || 500,
       body: {
         success: false,
         message: error.message || 'Error interno del servidor',

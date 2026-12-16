@@ -1,4 +1,5 @@
 const pool = require('../db');
+const { clasificarIngreso } = require('../utils/transporteCobros');
 
 const normalizarTexto = (value) => String(value ?? '').trim();
 const normalizarCodigo = (value) => normalizarTexto(value).toUpperCase();
@@ -784,22 +785,24 @@ const obtenerConsolidadoCaja = async (req, res) => {
       filtrosCaja.push(`AND c.id_forma_pago = $${params.length}`);
     }
 
+    const cobrosV2 = req.query.version_cobros === '2';
     const result = await pool.query(`
       WITH movimientos AS (
         SELECT
           tv.r_fecemi::timestamp AS fecha,
           tv.id_punto_venta,
           'I'::char(1) AS tipo_movimiento,
-          COALESCE(tv.r_monto_total, 0)::numeric AS importe,
+          ${cobrosV2 ? `CASE WHEN ${condicionPorCobrarVentaSql} THEN COALESCE(tv.r_monto_adelanto,0) ELSE COALESCE(tv.r_monto_total,0) END` : 'COALESCE(tv.r_monto_total, 0)'}::numeric AS importe,
           COALESCE(tv.registrado, 1)::integer AS registrado,
           0::integer AS bancario,
+          ${cobrosV2 ? "CASE WHEN COALESCE(tv.medio_pago_origen,'EFECTIVO') <> 'EFECTIVO' THEN 1 ELSE 0 END" : '0'}::integer AS electronico,
           'ENCOMIENDA'::varchar AS origen
         FROM mve_transventa tv
         WHERE tv.id_usuario = $1
           AND tv.documento_id = $2
           AND tv.periodo = $3
           AND tv.tipo_operacion = 'E'
-          AND NOT (${condicionPorCobrarVentaSql})
+          AND (${cobrosV2 ? `NOT (${condicionPorCobrarVentaSql}) OR COALESCE(tv.r_monto_adelanto,0)>0` : `NOT (${condicionPorCobrarVentaSql})`})
           ${filtrosVentaOrigen.join('\n')}
 
         UNION ALL
@@ -811,6 +814,7 @@ const obtenerConsolidadoCaja = async (req, res) => {
           COALESCE(tv.precio_chofer, 0)::numeric AS importe,
           COALESCE(tv.registrado, 1)::integer AS registrado,
           0::integer AS bancario,
+          0::integer AS electronico,
           'PAGO_CHOFER_ENCOMIENDA'::varchar AS origen
         FROM mve_transventa tv
         WHERE tv.id_usuario = $1
@@ -827,9 +831,10 @@ const obtenerConsolidadoCaja = async (req, res) => {
           tv.entrega_fecha::timestamp AS fecha,
           tv.id_punto_venta_dest AS id_punto_venta,
           'I'::char(1) AS tipo_movimiento,
-          COALESCE(tv.r_monto_total, 0)::numeric AS importe,
+          ${cobrosV2 ? 'COALESCE(tv.r_monto_total,0) - COALESCE(tv.r_monto_adelanto,0)' : 'COALESCE(tv.r_monto_total,0)'}::numeric AS importe,
           COALESCE(tv.registrado, 1)::integer AS registrado,
           0::integer AS bancario,
+          ${cobrosV2 ? "CASE WHEN COALESCE(tv.medio_pago_destino,'EFECTIVO') <> 'EFECTIVO' THEN 1 ELSE 0 END" : '0'}::integer AS electronico,
           'ENCOMIENDA_POR_COBRAR_ENTREGADA'::varchar AS origen
         FROM mve_transventa tv
         WHERE tv.id_usuario = $1
@@ -848,6 +853,7 @@ const obtenerConsolidadoCaja = async (req, res) => {
           COALESCE(tv.precio_chofer, 0)::numeric AS importe,
           COALESCE(tv.registrado, 1)::integer AS registrado,
           0::integer AS bancario,
+          0::integer AS electronico,
           'PAGO_CHOFER_ENCOMIENDA_POR_COBRAR'::varchar AS origen
         FROM mve_transventa tv
         WHERE tv.id_usuario = $1
@@ -867,6 +873,7 @@ const obtenerConsolidadoCaja = async (req, res) => {
           c.importe,
           c.registrado,
           ${motivoBancarioSql} AS bancario,
+          0::integer AS electronico,
           'CAJA'::varchar AS origen
         FROM mve_transcaja c
         LEFT JOIN mve_transmotivo mt
@@ -879,12 +886,13 @@ const obtenerConsolidadoCaja = async (req, res) => {
           ${filtrosCaja.join('\n')}
       )
       SELECT
+        COALESCE(SUM(CASE WHEN tipo_movimiento='I' AND electronico=1 THEN importe * registrado ELSE 0 END),0)::numeric AS total_ingresos_electronicos,
         -- total_salidas ya incluye los movimientos bancarios; el subtotal no se descuenta dos veces.
         COALESCE(SUM(CASE WHEN tipo_movimiento = 'I' THEN importe * registrado ELSE 0 END), 0)::numeric AS total_ingresos,
         COALESCE(SUM(CASE WHEN tipo_movimiento = 'S' THEN importe * registrado ELSE 0 END), 0)::numeric AS total_salidas,
         COALESCE(SUM(CASE WHEN tipo_movimiento = 'S' AND bancario = 1 THEN importe * registrado ELSE 0 END), 0)::numeric AS total_salidas_bancarias,
         COALESCE(SUM(CASE
-          WHEN tipo_movimiento = 'I' THEN importe * registrado
+          WHEN tipo_movimiento = 'I' AND electronico=0 THEN importe * registrado
           WHEN tipo_movimiento = 'S' THEN (importe * registrado) * -1
           ELSE 0
         END), 0)::numeric AS neto
@@ -898,6 +906,7 @@ const obtenerConsolidadoCaja = async (req, res) => {
         total_ingresos: Number(data.total_ingresos || 0),
         total_salidas: Number(data.total_salidas || 0),
         total_salidas_bancarias: Number(data.total_salidas_bancarias || 0),
+        ...(cobrosV2 ? { version_cobros: 2, total_ingresos_electronicos: Number(data.total_ingresos_electronicos || 0), total_ingresos_efectivo: Number(data.total_ingresos || 0) - Number(data.total_ingresos_electronicos || 0) } : {}),
         neto: Number(data.neto || 0)
       }
     });
@@ -995,6 +1004,7 @@ const listarIngresosEncomiendasCaja = async (req, res) => {
             tv.elemento,
             tv.condicion_pago,
             tv.r_monto_total,
+            tv.r_monto_adelanto, tv.medio_pago_origen, tv.medio_pago_destino,
             COALESCE(tv.precio_chofer, 0)::numeric AS precio_chofer,
             tv.cliente,
             tv.destinatario,
@@ -1040,6 +1050,7 @@ const listarIngresosEncomiendasCaja = async (req, res) => {
             tv.elemento,
             tv.condicion_pago,
             tv.r_monto_total,
+            tv.r_monto_adelanto, tv.medio_pago_origen, tv.medio_pago_destino,
             COALESCE(tv.precio_chofer, 0)::numeric AS precio_chofer,
             tv.cliente,
             tv.destinatario,
@@ -1088,6 +1099,7 @@ const listarIngresosEncomiendasCaja = async (req, res) => {
             tv.elemento,
             tv.condicion_pago,
             tv.r_monto_total,
+            tv.r_monto_adelanto, tv.medio_pago_origen, tv.medio_pago_destino,
             COALESCE(tv.precio_chofer, 0)::numeric AS precio_chofer,
             tv.cliente,
             tv.destinatario,
@@ -1133,6 +1145,7 @@ const listarIngresosEncomiendasCaja = async (req, res) => {
             tv.elemento,
             tv.condicion_pago,
             tv.r_monto_total,
+            tv.r_monto_adelanto, tv.medio_pago_origen, tv.medio_pago_destino,
             COALESCE(tv.precio_chofer, 0)::numeric AS precio_chofer,
             tv.cliente,
             tv.destinatario,
@@ -1168,7 +1181,7 @@ const listarIngresosEncomiendasCaja = async (req, res) => {
        ORDER BY fecha_caja DESC, r_serie, r_numero DESC, elemento
     `, params);
 
-    return res.status(200).json({ success: true, data: result.rows });
+    return res.status(200).json({ success: true, data: req.query.version_cobros === '2' ? result.rows.map(clasificarIngreso) : result.rows });
   } catch (error) {
     return responderError(res, error, 'Error al obtener ingresos de encomiendas de caja:');
   }
