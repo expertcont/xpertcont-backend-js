@@ -244,7 +244,7 @@ const obtenerEstadoSunat = async ({
   periodo, id_usuario, documento_id, r_cod, r_serie, r_numero, elemento,
 }) => {
   const query = `
-      SELECT tipo_operacion, numero_rdi, r_vfirmado, r_monto_total, r_monto_adelanto, medio_pago_origen, medio_pago_destino, condicion_pago, entrega_fecha
+      SELECT tipo_operacion, numero_rdi, r_vfirmado, r_monto_total, r_monto_adelanto, medio_pago_origen, medio_pago_destino, condicion_pago, entrega_fecha, id_punto_venta
         FROM mve_transventa
        WHERE periodo = $1
          AND id_usuario = $2

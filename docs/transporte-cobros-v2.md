@@ -9,6 +9,21 @@
 - La nueva vista local solicita `version_cobros=2` para clasificar efectivo y electronicos; `r_monto_total` conserva su significado de valor total.
 - La grabacion de adelantos y cobros electronicos esta bloqueada por defecto. No se crean movimientos manuales de compensacion.
 
+## Habilitar exclusivamente la agencia de prueba 1007
+
+1. Desplegar el backend actualizado con soporte para la lista de agencias (la version anterior solo conoce el bloqueo global).
+2. Dejar `TRANSPORTE_COBROS_V2` ausente o en `false`.
+3. Crear en Railway `TRANSPORTE_COBROS_V2_AGENCIAS` con este valor JSON, sin comillas externas adicionales:
+
+   ```json
+   [{"documento_id":"20539579356","id_punto_venta":"1007"}]
+   ```
+
+4. Probar el guardado y consultar el cuadre desde el frontend local, que usa el calculo v2. El frontend publicado conserva su calculo anterior y no interpreta los nuevos cobros de prueba.
+5. Para probar la entrega de un saldo con adelanto, la agencia destino tambien debe estar autorizada. Si el destino es otra agencia real no autorizada, el backend impide registrar esa entrega; no se debe ampliar la lista sin confirmar que es un destino de prueba.
+
+La autorizacion se evalua con el RUC y agencia, no con una marca enviada por el navegador. Para las entregas se obtiene el destino de la encomienda almacenada. Para volver a bloquear nuevas pruebas, quitar esta variable; los registros de prueba existentes deben conservarse o anularse por el flujo habitual.
+
 ## Desplegar ahora solo el backend
 
 1. Verificar las columnas en produccion con esta consulta de solo lectura:
@@ -37,6 +52,6 @@
 
 `TRANSPORTE_COBROS_V2=true` permite escribir importes nuevos. No activarlo hasta coordinar el frontend de produccion, sus tickets y reportes, y la fecha de corte de las salidas manuales de compensacion. Los clientes antiguos no interpretan estos cobros, aunque puedan seguir llamando a los endpoints.
 
-La vista local actual es de revision: muestra los campos y permite explorar medios, pero bloquea grabaciones de adelantos o cambios de medio. Los cobros ya registrados no pueden modificarse desde la edicion normal. No se han agregado tablas ni cambiado las funciones PostgreSQL existentes.
+El frontend local envia los nuevos campos y el medio elegido en la entrega; el backend autoriza o rechaza el guardado segun la agencia habilitada. Los cobros ya registrados no pueden modificarse desde la edicion normal. No se han agregado tablas ni cambiado las funciones PostgreSQL existentes.
 
 Para volver a la interfaz anterior basta con usar el frontend publicado. El backend puede volver a su version anterior sin borrar las columnas nuevas, mientras no se hayan activado cobros v2.

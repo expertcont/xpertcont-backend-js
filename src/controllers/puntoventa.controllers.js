@@ -103,7 +103,7 @@ const listarPuntosVentaUsuario = async (req, res) => {
              SELECT 1
                FROM mad_usuario mu
               WHERE mu.id_usuario = $3
-                AND mu.super = '1'
+                AND (mu.super = '1' OR ($4::boolean AND mu.supervisor = '1'))
            )
            OR EXISTS (
              SELECT 1
@@ -171,7 +171,7 @@ const listarPuntosVentaUsuario = async (req, res) => {
            )
          )
        ORDER BY pv.nombre, pv.id_punto_venta
-    `, [id_anfitrion, documento_id, id_invitado]);
+    `, [id_anfitrion, documento_id, id_invitado, req.query.modulo === 'caja']);
 
     return res.status(200).json({ success: true, data: result.rows });
   } catch (error) {

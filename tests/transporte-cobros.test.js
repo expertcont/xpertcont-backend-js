@@ -8,6 +8,17 @@ const pagos = require('../src/utils/transporteCobros');
 test('clientes antiguos no requieren los campos nuevos', () => {
   assert.equal(pagos.validarCobros({ r_monto_total: 100, condicion_pago: 'PAGADO' }), null);
 });
+test('habilitacion por RUC y agencia no permite otras empresas ni agencias', () => {
+  const environment = { TRANSPORTE_COBROS_V2: 'false', TRANSPORTE_COBROS_V2_AGENCIAS: JSON.stringify([{ documento_id: '20539579356', id_punto_venta: '1007' }]) };
+  const scope = { documento_id: '20539579356', id_punto_venta: '1007' };
+  assert.equal(pagos.cobrosHabilitados(scope, environment), true);
+  assert.equal(pagos.cobrosHabilitados({ ...scope, id_punto_venta: '1001' }, environment), false);
+  assert.equal(pagos.cobrosHabilitados({ ...scope, id_punto_venta: '1001' }, { ...environment, TRANSPORTE_COBROS_V2: 'true' }), false);
+  assert.equal(pagos.cobrosHabilitados({ ...scope, documento_id: 'OTRO' }, environment), false);
+  assert.equal(pagos.cobrosHabilitados(scope, { TRANSPORTE_COBROS_V2_AGENCIAS: 'JSON invalido' }), false);
+  assert.equal(pagos.cobrosHabilitados(scope, { TRANSPORTE_COBROS_V2_AGENCIAS: '[{}]' }), false);
+  assert.equal(pagos.cobrosHabilitados(scope, {}), false);
+});
 test('validacion y bloqueo de activacion para proteger produccion', () => {
   const base = { r_monto_total: 100, r_monto_adelanto: 30, condicion_pago: 'POR_COBRAR', medio_pago_origen: 'YAPE' };
   assert.throws(() => pagos.validarCobros(base, null, false), { status: 409 });
@@ -117,5 +128,27 @@ test('crear con cobros es atomico, revierte ante fallo y libera la conexion', as
     assert.equal(calls[0], 'BEGIN');
     assert.equal(calls[calls.length - 1], fail ? 'ROLLBACK' : 'COMMIT');
     assert.equal(released, true);
+  }
+});
+
+test('entrega autoriza la agencia almacenada y bloquea saldos de prueba en otros destinos', async () => {
+  for (const destino of ['1007', '1001']) {
+    let actualizado = false;
+    const module = { exports: {} };
+    const environment = { TRANSPORTE_COBROS_V2_AGENCIAS: '[{"documento_id":"20539579356","id_punto_venta":"1007"}]' };
+    const pool = { query: async (sql, params) => {
+      if (sql.includes('SELECT id_punto_venta_dest')) return { rows: [{ id_punto_venta_dest: destino, r_monto_adelanto: 30, condicion_pago: 'POR_COBRAR' }] };
+      actualizado = true;
+      assert.equal(params[12], destino);
+      assert.match(sql, /id_punto_venta_dest::text = \$13::text/);
+      return { rows: [{ entrega_fecha: '2026-12-16' }] };
+    } };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/repositories/transporte/entrega.repository.js'), 'utf8'), {
+      module, console, require: (name) => name === '../../db' ? pool : name === '../transventaColumnas' ? { columnasVentaTrans: '' } : { ...pagos, cobrosHabilitados: (data) => pagos.cobrosHabilitados(data, environment) },
+    });
+    const args = { periodo: '2026-12', idUsuario: 'U', documentoId: '20539579356', rCod: '03', rSerie: 'B001', rNumero: '1', elemento: 1, medioPagoDestino: 'EFECTIVO' };
+    if (destino === '1007') assert.equal((await module.exports.registrarEntregaQuery(args)).length, 1);
+    else await assert.rejects(module.exports.registrarEntregaQuery(args), { status: 409 });
+    assert.equal(actualizado, destino === '1007');
   }
 });
