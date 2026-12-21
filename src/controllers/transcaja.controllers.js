@@ -187,57 +187,6 @@ const resolverFiltroUsuarioCaja = async ({
   };
 };
 
-// Incluye usuarios de movimientos manuales, ventas y entregas de caja.
-const listarUsuariosCaja = async (req, res) => {
-  const { periodo, id_anfitrion, documento_id } = req.params;
-  if (!periodo || !id_anfitrion || !documento_id) {
-    return res.status(400).json({ success: false, message: 'Faltan parametros para usuarios de caja' });
-  }
-  try {
-    const acceso = await resolverFiltroUsuarioCaja({ id_anfitrion, id_invitado: req.query.id_invitado });
-    if (!acceso.acceso_total) {
-      return res.json({ success: true, data: [{ id_usuario: acceso.usuario_sesion, nombre: acceso.usuario_sesion }] });
-    }
-    const params = [id_anfitrion, documento_id, periodo];
-    const filtros = [];
-    if (req.query.id_punto_venta) {
-      params.push(normalizarCodigo(req.query.id_punto_venta));
-      filtros.push(`AND agencia = $${params.length}`);
-    }
-    if (req.query.fecha) {
-      params.push(req.query.fecha);
-      filtros.push(`AND fecha::date = $${params.length}::date`);
-    }
-    const result = await pool.query(`
-      SELECT DISTINCT id_usuario, id_usuario AS nombre
-      FROM (
-        SELECT c.id_invitado AS id_usuario, c.id_punto_venta AS agencia, c.fecha
-        FROM mve_transcaja c
-        WHERE c.id_usuario = $1 AND c.documento_id = $2 AND c.periodo = $3
-        UNION ALL
-        SELECT tv.ctrl_crea_us, tv.id_punto_venta, tv.r_fecemi
-        FROM mve_transventa tv
-        WHERE tv.id_usuario = $1 AND tv.documento_id = $2 AND tv.periodo = $3
-          AND tv.tipo_operacion IN ('B', 'E')
-        UNION ALL
-        SELECT tv.entrega_ctrl_us, tv.id_punto_venta_dest, tv.entrega_fecha
-        FROM mve_transventa tv
-        WHERE tv.id_usuario = $1 AND tv.documento_id = $2 AND tv.periodo = $3
-          AND tv.tipo_operacion = 'E'
-      ) usuarios
-      WHERE COALESCE(BTRIM(id_usuario), '') <> '' ${filtros.join(' ')}
-      ORDER BY nombre
-    `, params);
-    const rows = result.rows;
-    if (acceso.usuario_sesion && !rows.some((row) => row.id_usuario === acceso.usuario_sesion)) {
-      rows.push({ id_usuario: acceso.usuario_sesion, nombre: acceso.usuario_sesion });
-    }
-    return res.json({ success: true, data: rows });
-  } catch (error) {
-    return responderError(res, error, 'Error al obtener usuarios de caja:');
-  }
-};
-
 const validarMotivo = async ({ id_usuario, documento_id, id_motivo, tipo_movimiento, exigirActivo = true }) => {
   const result = await pool.query(`
     SELECT id_motivo, tipo_movimiento, activo
@@ -1253,7 +1202,6 @@ const listarIngresosEncomiendasCaja = async (req, res) => {
 };
 
 module.exports = {
-  listarUsuariosCaja,
   listarMotivosCaja,
   crearMotivoCaja,
   actualizarMotivoCaja,

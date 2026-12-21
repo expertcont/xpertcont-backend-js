@@ -49,7 +49,6 @@ const {
   actualizarMotivoCaja,
   actualizarEstadoMotivoCaja,
   listarFormasPagoCaja,
-  listarUsuariosCaja,
   listarMovimientosCaja,
   obtenerMovimientoCaja,
   crearMovimientoCaja,
@@ -110,7 +109,6 @@ router.post('/mve_transmotivo', crearMotivoCaja);
 router.put('/mve_transmotivo/:id_anfitrion/:documento_id/:id_motivo', actualizarMotivoCaja);
 router.patch('/mve_transmotivo/:id_anfitrion/:documento_id/:id_motivo/estado', actualizarEstadoMotivoCaja);
 
-router.get('/mve_transcaja/usuarios/:periodo/:id_anfitrion/:documento_id', listarUsuariosCaja);
 router.get('/mve_transcaja/formas-pago', listarFormasPagoCaja);
 router.get('/mve_transcaja/consolidado/:periodo/:id_anfitrion/:documento_id', obtenerConsolidadoCaja);
 router.get('/mve_transcaja/ingresos/:periodo/:id_anfitrion/:documento_id', listarIngresosEncomiendasCaja);

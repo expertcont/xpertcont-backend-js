@@ -391,7 +391,21 @@ const obtenerUsuariosQuery = async ({ params, filtros }) => {
   return result.rows;
 };
 
+// Misma validacion del nivel de invitado que utiliza BienvenidaXpert.
+const esSupervisorInvitadoQuery = async (idAnfitrion, idInvitado) => {
+  const result = await pool.query(
+    `SELECT COALESCE(NULLIF(TRIM(supervisor), ''), '0') AS supervisor
+       FROM mad_usuarioinvitado
+      WHERE id_usuario = $1 AND id_invitado = $2
+        AND COALESCE(activo, '1') <> '0'
+      LIMIT 1`,
+    [idAnfitrion, idInvitado]
+  );
+  return result.rows[0]?.supervisor === '1';
+};
+
 module.exports = {
+  esSupervisorInvitadoQuery,
   esSuperUsuarioQuery,
   obtenerPuntosVentaUsuarioQuery,
   obtenerResumenQuery,

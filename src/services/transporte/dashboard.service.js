@@ -65,7 +65,10 @@ const resolverAccesoDashboardTransporte = async (filtro) => {
 
   const superRows = await repository.esSuperUsuarioQuery(filtro.id_invitado);
 
-  if (superRows.length > 0) {
+  const supervisorCaja = filtro.modulo === 'caja'
+    && await repository.esSupervisorInvitadoQuery(filtro.id_anfitrion, filtro.id_invitado);
+
+  if (superRows.length > 0 || supervisorCaja) {
     return {
       ...filtro,
       acceso_total: true,

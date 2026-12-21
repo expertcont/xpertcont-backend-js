@@ -43,6 +43,7 @@ const obtenerUsuariosDashboardTransporte = async (req, res) => {
     const filtroFinal = await service.resolverAccesoDashboardTransporte({
       ...filtro,
       id_usuario_trabajo: null,
+      modulo: req.query.modulo,
     });
     const data = await service.obtenerUsuariosDashboardTransporteData(filtroFinal);
 
