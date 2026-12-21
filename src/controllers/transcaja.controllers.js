@@ -121,7 +121,14 @@ const filtroPuntoVentaAutorizado = (alias, paramIndex, columnaPuntoVenta = 'id_p
       SELECT 1
         FROM mad_usuario mu
        WHERE mu.id_usuario = $${paramIndex}
-         AND (mu.super = '1' OR mu.supervisor = '1')
+         AND mu.super = '1'
+    )
+    OR EXISTS (
+      SELECT 1 FROM mad_usuarioinvitado ui
+       WHERE ui.id_usuario = ${alias}.id_usuario
+         AND ui.id_invitado = $${paramIndex}
+         AND COALESCE(NULLIF(TRIM(ui.supervisor), ''), '0') = '1'
+         AND COALESCE(ui.activo, '1') <> '0'
     )
     OR EXISTS (
       SELECT 1
@@ -154,8 +161,15 @@ const resolverFiltroUsuarioCaja = async ({
   }
 
   const superQuery = await pool.query(
-    "SELECT 1 FROM mad_usuario WHERE id_usuario = $1 AND (super = '1' OR supervisor = '1') LIMIT 1",
-    [usuarioSesion]
+    `SELECT 1 WHERE EXISTS (
+       SELECT 1 FROM mad_usuario WHERE id_usuario = $1 AND super = '1'
+     ) OR EXISTS (
+       SELECT 1 FROM mad_usuarioinvitado
+        WHERE id_usuario = $2 AND id_invitado = $1
+          AND COALESCE(NULLIF(TRIM(supervisor), ''), '0') = '1'
+          AND COALESCE(activo, '1') <> '0'
+     )`,
+    [usuarioSesion, id_anfitrion]
   );
 
   if (superQuery.rows.length > 0) {

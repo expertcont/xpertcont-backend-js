@@ -103,8 +103,14 @@ const listarPuntosVentaUsuario = async (req, res) => {
              SELECT 1
                FROM mad_usuario mu
               WHERE mu.id_usuario = $3
-                AND (mu.super = '1' OR ($4::boolean AND mu.supervisor = '1'))
+                AND mu.super = '1'
            )
+           OR ($4::boolean AND EXISTS (
+             SELECT 1 FROM mad_usuarioinvitado ui
+              WHERE ui.id_usuario = $1 AND ui.id_invitado = $3
+                AND COALESCE(NULLIF(TRIM(ui.supervisor), ''), '0') = '1'
+                AND COALESCE(ui.activo, '1') <> '0'
+           ))
            OR EXISTS (
              SELECT 1
                FROM mad_punto_venta_usuario pvu
