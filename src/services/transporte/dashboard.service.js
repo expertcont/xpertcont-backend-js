@@ -14,7 +14,7 @@ const repository = require('../../repositories/transporte/dashboard.repository')
 //   dia, agencia/punto de venta y usuario que registro la operacion.
 //
 // Reglas principales:
-//   - Anfitrion y superusuario pueden ver toda la empresa.
+//   - Anfitrion, superusuario y supervisor activo pueden ver toda la empresa.
 //   - Invitado normal solo ve sus puntos de venta permitidos.
 //   - El usuario operativo se toma de mve_transventa.ctrl_crea_us.
 //   - Dia "*" significa todo el periodo; fecha puntual usa YYYY-MM-DD.
@@ -65,10 +65,10 @@ const resolverAccesoDashboardTransporte = async (filtro) => {
 
   const superRows = await repository.esSuperUsuarioQuery(filtro.id_invitado);
 
-  const supervisorCaja = filtro.modulo === 'caja'
+  const supervisorInvitado = superRows.length === 0
     && await repository.esSupervisorInvitadoQuery(filtro.id_anfitrion, filtro.id_invitado);
 
-  if (superRows.length > 0 || supervisorCaja) {
+  if (superRows.length > 0 || supervisorInvitado) {
     return {
       ...filtro,
       acceso_total: true,

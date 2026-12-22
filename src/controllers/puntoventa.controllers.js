@@ -105,12 +105,12 @@ const listarPuntosVentaUsuario = async (req, res) => {
               WHERE mu.id_usuario = $3
                 AND mu.super = '1'
            )
-           OR ($4::boolean AND EXISTS (
+           OR EXISTS (
              SELECT 1 FROM mad_usuarioinvitado ui
               WHERE ui.id_usuario = $1 AND ui.id_invitado = $3
                 AND COALESCE(NULLIF(TRIM(ui.supervisor), ''), '0') = '1'
                 AND COALESCE(ui.activo, '1') <> '0'
-           ))
+           )
            OR EXISTS (
              SELECT 1
                FROM mad_punto_venta_usuario pvu
@@ -177,7 +177,7 @@ const listarPuntosVentaUsuario = async (req, res) => {
            )
          )
        ORDER BY pv.nombre, pv.id_punto_venta
-    `, [id_anfitrion, documento_id, id_invitado, req.query.modulo === 'caja']);
+    `, [id_anfitrion, documento_id, id_invitado]);
 
     return res.status(200).json({ success: true, data: result.rows });
   } catch (error) {
