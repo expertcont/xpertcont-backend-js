@@ -124,13 +124,6 @@ const filtroPuntoVentaAutorizado = (alias, paramIndex, columnaPuntoVenta = 'id_p
          AND mu.super = '1'
     )
     OR EXISTS (
-      SELECT 1 FROM mad_usuarioinvitado ui
-       WHERE ui.id_usuario = ${alias}.id_usuario
-         AND ui.id_invitado = $${paramIndex}
-         AND COALESCE(NULLIF(TRIM(ui.supervisor), ''), '0') = '1'
-         AND COALESCE(ui.activo, '1') <> '0'
-    )
-    OR EXISTS (
       SELECT 1
         FROM mad_punto_venta_usuario pvu
        WHERE pvu.id_usuario = ${alias}.id_usuario
@@ -161,20 +154,34 @@ const resolverFiltroUsuarioCaja = async ({
   }
 
   const superQuery = await pool.query(
-    `SELECT 1 WHERE EXISTS (
-       SELECT 1 FROM mad_usuario WHERE id_usuario = $1 AND super = '1'
-     ) OR EXISTS (
-       SELECT 1 FROM mad_usuarioinvitado
-        WHERE id_usuario = $2 AND id_invitado = $1
-          AND COALESCE(NULLIF(TRIM(supervisor), ''), '0') = '1'
-          AND COALESCE(activo, '1') <> '0'
-     )`,
-    [usuarioSesion, id_anfitrion]
+    "SELECT 1 FROM mad_usuario WHERE id_usuario = $1 AND super = '1' LIMIT 1",
+    [usuarioSesion]
   );
 
   if (superQuery.rows.length > 0) {
     return {
       usuario_sesion: usuarioSesion,
+      acceso_total: true,
+      usuario_operacion: usuarioTrabajo || null,
+    };
+  }
+
+  // Misma validacion del nivel de invitado usada por la bienvenida.
+  // Se resuelve antes de consultar caja; no se modifica el SQL de movimientos.
+  const supervisorQuery = await pool.query(
+    `SELECT COALESCE(NULLIF(TRIM(supervisor), ''), '0') AS supervisor
+       FROM mad_usuarioinvitado
+      WHERE id_usuario = $1 AND id_invitado = $2
+        AND COALESCE(activo, '1') <> '0'
+      LIMIT 1`,
+    [id_anfitrion, usuarioSesion]
+  );
+  if (supervisorQuery.rows[0]?.supervisor === '1') {
+    return {
+      usuario_sesion: usuarioSesion,
+      // Solo alcance de lectura: reutiliza la autorizacion de empresa del anfitrion.
+      // El autor del movimiento y el usuario seleccionado conservan su identidad.
+      usuario_autorizacion: id_anfitrion,
       acceso_total: true,
       usuario_operacion: usuarioTrabajo || null,
     };
@@ -399,7 +406,7 @@ const listarMovimientosCaja = async (req, res) => {
     }
 
     if (filtroUsuario.usuario_sesion) {
-      params.push(filtroUsuario.usuario_sesion);
+      params.push(filtroUsuario.usuario_autorizacion || filtroUsuario.usuario_sesion);
       filtros.push(filtroPuntoVentaAutorizado('c', params.length));
     }
 
@@ -767,7 +774,7 @@ const obtenerConsolidadoCaja = async (req, res) => {
     }
 
     if (filtroUsuario.usuario_sesion) {
-      params.push(filtroUsuario.usuario_sesion);
+      params.push(filtroUsuario.usuario_autorizacion || filtroUsuario.usuario_sesion);
       filtrosVentaOrigen.push(filtroPuntoVentaAutorizado('tv', params.length));
       filtrosVentaDestino.push(filtroPuntoVentaAutorizado('tv', params.length, 'id_punto_venta_dest'));
       filtrosCaja.push(filtroPuntoVentaAutorizado('c', params.length));
@@ -969,7 +976,7 @@ const listarIngresosEncomiendasCaja = async (req, res) => {
     }
 
     if (filtroUsuario.usuario_sesion) {
-      params.push(filtroUsuario.usuario_sesion);
+      params.push(filtroUsuario.usuario_autorizacion || filtroUsuario.usuario_sesion);
       filtrosVentaOrigen.push(filtroPuntoVentaAutorizado('tv', params.length));
       filtrosVentaOrigenReferencia.push(filtroPuntoVentaAutorizado('tv', params.length));
       filtrosVentaDestino.push(filtroPuntoVentaAutorizado('tv', params.length, 'id_punto_venta_dest'));
