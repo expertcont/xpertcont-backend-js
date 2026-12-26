@@ -106,7 +106,7 @@ const registrarEntregaQuery = async ({
   entregaContra,
   medioPagoDestino,
 }) => {
-  const { normalizarMedio, cobrosHabilitados, porCobrar } = require('../../utils/transporteCobros');
+  const { normalizarMedio } = require('../../utils/transporteCobros');
   const medio = normalizarMedio(medioPagoDestino);
   const claves = [periodo, idUsuario, documentoId, rCod, rSerie, rNumero, elemento];
   const previa = await pool.query(`SELECT id_punto_venta_dest, r_monto_adelanto, condicion_pago
@@ -114,11 +114,6 @@ const registrarEntregaQuery = async ({
       AND r_cod=$4 AND r_serie=$5 AND r_numero=$6 AND elemento=$7 AND tipo_operacion='E' AND entrega_fecha IS NULL`, claves);
   const actual = previa.rows[0];
   if (!actual) return [];
-  const habilitado = cobrosHabilitados({ id_usuario: idUsuario, documento_id: documentoId, id_punto_venta: actual.id_punto_venta_dest });
-  const cobroNuevo = porCobrar(actual?.condicion_pago) && (medio !== 'EFECTIVO' || Number(actual?.r_monto_adelanto || 0) > 0);
-  if (cobroNuevo && !habilitado) {
-    throw Object.assign(new Error('La agencia de destino no esta habilitada para entregar encomiendas con adelantos o pagos electronicos de prueba.'), { status: 409 });
-  }
   const result = await pool.query(
     `
       UPDATE mve_transventa
@@ -139,7 +134,6 @@ const registrarEntregaQuery = async ({
          AND tipo_operacion = 'E'
          AND entrega_fecha IS NULL
          AND ($13::text IS NULL OR id_punto_venta_dest::text = $13::text)
-         AND ($14::boolean OR REGEXP_REPLACE(UPPER(COALESCE(condicion_pago,'')), '[^A-Z]', '', 'g') <> 'PORCOBRAR' OR (COALESCE(r_monto_adelanto,0)=0 AND $12='EFECTIVO'))
          AND (COALESCE(contra, '') = '' OR UPPER(contra) = $11)
        RETURNING ${columnasVentaTrans}
     `,
@@ -157,7 +151,6 @@ const registrarEntregaQuery = async ({
       entregaContra,
       medio,
       actual.id_punto_venta_dest ?? null,
-      habilitado,
     ]
   );
   return result.rows;

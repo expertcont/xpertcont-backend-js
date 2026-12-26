@@ -14,25 +14,8 @@ const normalizarMedio = (value = 'EFECTIVO') => {
   return medio;
 };
 
-// Habilitacion gradual por empresa/agencia; no depende del origen HTTP del cliente.
-function cobrosHabilitados(data, environment = process.env) {
-  // Una lista explicita tiene prioridad incluso si queda un indicador global antiguo.
-  if (!String(environment.TRANSPORTE_COBROS_V2_AGENCIAS || '').trim()) return environment.TRANSPORTE_COBROS_V2 === 'true';
-  let scopes;
-  try { scopes = JSON.parse(environment.TRANSPORTE_COBROS_V2_AGENCIAS || '[]'); }
-  catch { return false; }
-  if (!Array.isArray(scopes)) return false;
-  const texto = (value) => String(value ?? '').trim();
-  const owner = texto(data.id_usuario || data.id_anfitrion || data.idUsuario);
-  const documento = texto(data.documento_id || data.documentoId);
-  const punto = texto(data.id_punto_venta).toUpperCase();
-  return scopes.some((scope) => scope && texto(scope.documento_id) && texto(scope.id_punto_venta)
-    && documento === texto(scope.documento_id) && punto === texto(scope.id_punto_venta).toUpperCase()
-    && (!scope.id_usuario || owner === texto(scope.id_usuario)));
-}
-
 // Ausencia de campos nuevos: contrato anterior, sin escrituras adicionales.
-function validarCobros(data, actual = null, habilitado = cobrosHabilitados(actual ? { ...data, id_punto_venta: actual.id_punto_venta } : data)) {
+function validarCobros(data, actual = null) {
   if (!camposCobro.some((campo) => Object.prototype.hasOwnProperty.call(data, campo))) return null;
   const total = centimos(data.r_monto_total ?? data.precio_neto ?? actual?.r_monto_total ?? 0);
   const adelanto = centimos(data.r_monto_adelanto ?? actual?.r_monto_adelanto ?? 0);
@@ -46,9 +29,6 @@ function validarCobros(data, actual = null, habilitado = cobrosHabilitados(actua
     throw Object.assign(new Error('El cobro registrado no se modifica desde la edicion de encomienda.'), { status: 409 });
   }
   if (!actual && destino !== 'EFECTIVO') throw Object.assign(new Error('El medio de destino se confirma al entregar.'), { status: 400 });
-  if (!habilitado && (adelanto > 0 || origen !== 'EFECTIVO' || destino !== 'EFECTIVO')) {
-    throw Object.assign(new Error('Esta agencia no esta habilitada para adelantos y pagos electronicos.'), { status: 409 });
-  }
   return { r_monto_adelanto: adelanto / 100, medio_pago_origen: origen, medio_pago_destino: destino };
 }
 
@@ -73,4 +53,4 @@ function clasificarIngreso(row) {
     observacion_caja: referencia && contabiliza ? 'Pago a cuenta' : row.observacion_caja,
   };
 }
-module.exports = { MEDIOS_PAGO, centimos, porCobrar, normalizarMedio, cobrosHabilitados, validarCobros, clasificarIngreso };
+module.exports = { MEDIOS_PAGO, centimos, porCobrar, normalizarMedio, validarCobros, clasificarIngreso };
