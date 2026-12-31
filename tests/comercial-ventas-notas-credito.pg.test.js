@@ -65,6 +65,9 @@ test('Ventas y recaudacion: NC segun la fecha de referencia diaria o mensual', {
       ['dia: referencia de otro dia', '19', '2026-10-15', false],
       ['dia: referencia de otro mes', '19', '2026-09-19', false],
       ['mes: referencia del mismo dia', '*', '2026-10-19', true],
+      ['mes: primer dia incluido', '*', '2026-10-01', true],
+      ['mes: ultimo dia incluido', '*', '2026-10-31', true],
+      ['mes: primer dia siguiente excluido', '*', '2026-11-01', false],
       ['mes: referencia de otro dia del mes', '*', '2026-10-15', true],
       ['mes: referencia de otro mes', '*', '2026-09-19', false],
       ['mes: referencia del mismo mes de otro anio', '*', '2025-10-19', false],
@@ -82,8 +85,8 @@ test('Ventas y recaudacion: NC segun la fecha de referencia diaria o mensual', {
           ('2026-10', 'otra-empresa', 'ruc', 1, '01', '2026-10-19', NULL, 9999, 9999, 'TARJETA', 0),
           ('2026-09', 'empresa', 'ruc', 1, '01', '2026-09-19', NULL, 9999, 9999, 'TARJETA', 0)`);
         await pg.query(`INSERT INTO mve_venta
-          (periodo,id_usuario,documento_id,registrado,r_cod,r_fecemi,r_fecemi_ref,r_monto_total,efectivo,forma_pago2,efectivo2) VALUES
-          ('2026-10', 'empresa', 'ruc', 1, '07', '2026-10-19', $1, -100, -60, 'TARJETA', -40)`, [referencia]);
+          (periodo,id_usuario,documento_id,registrado,r_cod,r_cod_ref,r_fecemi,r_fecemi_ref,r_monto_total,efectivo,forma_pago2,efectivo2) VALUES
+          ('2026-10', 'empresa', 'ruc', 1, '01', '07', '2026-10-19', $1, -100, -60, 'TARJETA', -40)`, [referencia]);
 
         const total = await consultar('obtenerTotalVentas', dia);
         assert.equal(Number(total.total), descuenta ? 900 : 1000);
@@ -121,7 +124,7 @@ test('Ventas y recaudacion: NC segun la fecha de referencia diaria o mensual', {
         (periodo,id_usuario,documento_id,registrado,r_cod,r_cod_ref,r_fecemi,r_fecemi_ref,r_monto_total,efectivo,forma_pago2,efectivo2) VALUES
         ('2026-09','empresa','ruc',1,'01',NULL,'2026-09-10',NULL,1000,0,NULL,NULL),
         ('2026-09','empresa','ruc',1,'03',NULL,'2026-09-15',NULL,500,350,'TARJETA',200),
-        ('2026-09','empresa','ruc',1,'07','01','2026-09-19','2026-09-10',-100,NULL,NULL,NULL),
+        ('2026-09','empresa','ruc',1,'01','07','2026-09-19','2026-09-10',-100,NULL,NULL,NULL),
         ('2026-09','empresa','ruc',1,'01','07','2026-09-20','2026-09-15',50,0,'TARJETA',20),
         ('2026-09','empresa','ruc',0,'NV',NULL,'2026-09-21',NULL,75,NULL,NULL,NULL)`);
       const listadoExcel = await consultar('obtenerRegistroTodos', '*', '2026-09');
@@ -138,7 +141,6 @@ test('Ventas y recaudacion: NC segun la fecha de referencia diaria o mensual', {
 
     await t.test('NC: solo r_monto_total, sin depender del signo almacenado ni de campos de pago', async () => {
       for (const [cod, codRef, monto] of [
-        ['07', '01', 100], ['07', '01', -100],
         ['01', '07', 100], ['01', '07', -100],
       ]) {
         for (const [efectivo, pago2, efectivo2] of [
@@ -165,81 +167,42 @@ test('Ventas y recaudacion: NC segun la fecha de referencia diaria o mensual', {
       }
     });
 
-    for (const tipo of ['elemento', 'directa']) {
-      for (const [nombre, periodoOriginal, fechaOriginal, totalMes, totalDia29, totalDia30] of [
-        ['caso reportado: factura 29/09 y NC 30/09', '2026-09', '2026-09-29', 0, 75, 0],
-        ['factura y NC del mismo dia', '2026-09', '2026-09-30', 0, 0, 0],
-        ['factura de agosto y NC de septiembre', '2026-08', '2026-08-29', 0, 0, 0],
-      ]) {
-        await t.test(`fecha de referencia nula (${tipo}): ${nombre}`, async () => {
-          await pg.exec('TRUNCATE mve_venta');
-          await pg.query(`INSERT INTO mve_venta
-            (periodo,id_usuario,documento_id,r_cod,r_serie,r_numero,elemento,r_fecemi,r_monto_total,efectivo,efectivo2)
-            VALUES ($1,'empresa','ruc','01','F001','0000420',1,$2,75,0,75)`,
-          [periodoOriginal, fechaOriginal]);
-          const esElemento = tipo === 'elemento';
-          await pg.query(`INSERT INTO mve_venta
-            (periodo,id_usuario,documento_id,r_cod,r_serie,r_numero,elemento,r_cod_ref,r_serie_ref,r_numero_ref,r_fecemi,r_fecemi_ref,r_monto_total,forma_pago2)
-            VALUES ('2026-09','empresa','ruc',$1,'F001',$2,$3,$4,'F001',$5,'2026-09-30',NULL,75,'YAPE')`,
-          [esElemento ? '01' : '07', esElemento ? '0000420' : '0000007', esElemento ? 2 : 1,
-            esElemento ? '07' : '01', esElemento ? '0000007' : '0000420']);
 
-          for (const [dia, esperado] of [['*', totalMes], ['29', totalDia29], ['30', totalDia30]]) {
-            const total = Number((await consultar('obtenerTotalVentas', dia, '2026-09')).total);
-            assert.equal(total, esperado);
-            const detalle = await consultar('obtenerTotalRecaudacion', dia, '2026-09');
-            assert.equal(detalle.data.reduce((suma, row) => suma + Number(row.monto), 0), esperado);
-            const records = await consultar('obtenerTotalVentasUsuario', dia, '2026-09');
-            assert.equal(records.data.reduce((suma, row) => suma + Number(row.monto), 0), esperado);
-          }
-          // Si la factura tambien es del dia 30, las dos filas participan y se cancelan.
-          // Si es del 29 o de agosto, la NC se excluye del dia 30 por la regla diaria.
-          const detalle30 = await consultar('obtenerTotalRecaudacion', '30', '2026-09');
-          assert.equal(detalle30.data.length, fechaOriginal === '2026-09-30' ? 1 : 0);
-        });
-      }
-    }
-
-    await t.test('fecha original: no usar otra empresa ni reemplazar una referencia explicita', async () => {
+    await t.test('NC sin fecha: se excluye aunque exista el CPE original del mismo dia', async () => {
       await pg.exec('TRUNCATE mve_venta');
       await pg.exec(`INSERT INTO mve_venta
         (periodo,id_usuario,documento_id,r_cod,r_serie,r_numero,elemento,r_cod_ref,r_fecemi,r_fecemi_ref,r_monto_total) VALUES
-        ('2026-09','otra-empresa','ruc','01','F001','0000420',1,NULL,'2026-09-29',NULL,75),
-        ('2026-09','empresa','otro-ruc','01','F001','0000420',1,NULL,'2026-09-29',NULL,75),
-        ('2026-09','empresa','ruc','01','F001','0000420',2,'07','2026-09-30',NULL,75)`);
-      assert.equal(Number((await consultar('obtenerTotalVentas', '*', '2026-09')).total), 0);
-      await pg.exec(`INSERT INTO mve_venta
-        (periodo,id_usuario,documento_id,r_cod,r_serie,r_numero,elemento,r_fecemi,r_monto_total)
-        VALUES ('2026-09','empresa','ruc','01','F001','0000420',1,'2026-09-29',75)`);
-      await pg.exec("UPDATE mve_venta SET r_fecemi_ref='2026-08-29' WHERE elemento=2");
-      assert.equal(Number((await consultar('obtenerTotalVentas', '*', '2026-09')).total), 75);
+        ('2026-09','empresa','ruc','01','F001','0000420',1,NULL,'2026-09-29',NULL,75),
+        ('2026-09','empresa','ruc','01','F001','0000420',2,'07','2026-09-29',NULL,75)`);
+      for (const dia of ['29', '*']) {
+        assert.equal(Number((await consultar('obtenerTotalVentas', dia, '2026-09')).total), 75);
+        const pagos = await consultar('obtenerTotalRecaudacion', dia, '2026-09');
+        assert.equal(pagos.data.reduce((s, row) => s + Number(row.monto), 0), 75);
+        const records = await consultar('obtenerTotalVentasUsuario', dia, '2026-09');
+        assert.equal(records.data.reduce((s, row) => s + Number(row.monto), 0), 75);
+      }
     });
 
-    await t.test('RECORDS: agrupar por correo de registro y descontar la NC del usuario que la registro', async () => {
+    await t.test('RECORDS: fecha de la NC, multiples elementos y ND sin filtro de NC', async () => {
       await pg.exec('TRUNCATE mve_venta');
       await pg.exec(`INSERT INTO mve_venta
-        (periodo,id_usuario,documento_id,r_cod,r_serie,r_numero,elemento,r_cod_ref,r_fecemi,r_monto_total,ctrl_crea_us) VALUES
-        ('2026-09','empresa','ruc','01','F001','0000001',1,NULL,'2026-09-29',100,'ana@example.com'),
-        ('2026-09','empresa','ruc','01','F001','0000002',1,NULL,'2026-09-29',200,'luis@example.com'),
-        ('2026-09','empresa','ruc','01','F001','0000420',1,NULL,'2026-09-29',75,'ana@example.com'),
-        ('2026-09','empresa','ruc','01','F001','0000420',2,'07','2026-09-30',75,'luis@example.com')`);
-      const montosPorCorreo = async (dia) => {
+        (periodo,id_usuario,documento_id,r_cod,r_serie,r_numero,elemento,r_cod_ref,r_fecemi,r_fecemi_ref,r_monto_total,ctrl_crea_us) VALUES
+        ('2026-09','empresa','ruc','01','F001','0000420',1,NULL,'2026-09-29',NULL,100,'ana@example.com'),
+        ('2026-09','empresa','ruc','01','F001','0000420',2,'07','2026-09-29','2026-09-30',25,'luis@example.com'),
+        ('2026-09','empresa','ruc','01','F001','0000420',3,'07','2026-09-29','2026-09-29',10,'luis@example.com'),
+        ('2026-09','empresa','ruc','01','F001','0000420',4,'07','2026-09-29','2026-10-01',20,'luis@example.com'),
+        ('2026-09','empresa','ruc','01','F001','0000420',5,'08','2026-09-29','2026-10-01',5,'ana@example.com')`);
+      for (const [dia, esperado, porUsuario] of [
+        ['*', 70, { 'ana@example.com': 105, 'luis@example.com': -35 }],
+        ['29', 95, { 'ana@example.com': 105, 'luis@example.com': -10 }],
+        ['30', 0, {}],
+      ]) {
+        assert.equal(Number((await consultar('obtenerTotalVentas', dia, '2026-09')).total), esperado);
+        const pagos = await consultar('obtenerTotalRecaudacion', dia, '2026-09');
+        assert.equal(pagos.data.reduce((s, row) => s + Number(row.monto), 0), esperado);
         const records = await consultar('obtenerTotalVentasUsuario', dia, '2026-09');
-        const total = Number((await consultar('obtenerTotalVentas', dia, '2026-09')).total);
-        assert.equal(records.data.reduce((suma, row) => suma + Number(row.monto), 0), total);
-        return Object.fromEntries(records.data.map(row => [row.recaudacion, Number(row.monto)]));
-      };
-      assert.deepEqual(await montosPorCorreo('*'), { 'ana@example.com': 175, 'luis@example.com': 125 });
-      assert.deepEqual(await montosPorCorreo('29'), { 'ana@example.com': 175, 'luis@example.com': 200 });
-      assert.deepEqual(await montosPorCorreo('30'), {});
-
-      // Si la factura es del mismo dia, la NC tambien descuenta en el filtro diario.
-      await pg.exec("UPDATE mve_venta SET r_fecemi='2026-09-30' WHERE elemento=1 AND r_numero='0000420'");
-      assert.deepEqual(await montosPorCorreo('30'), { 'ana@example.com': 75, 'luis@example.com': -75 });
-
-      // Si la factura es del mes anterior, la NC no afecta RECORDS de septiembre.
-      await pg.exec("UPDATE mve_venta SET periodo='2026-08', r_fecemi='2026-08-29' WHERE elemento=1 AND r_numero='0000420'");
-      assert.deepEqual(await montosPorCorreo('*'), { 'ana@example.com': 100, 'luis@example.com': 200 });
+        assert.deepEqual(Object.fromEntries(records.data.map(row => [row.recaudacion, Number(row.monto)])), porUsuario);
+      }
     });
 
     await t.test('dia sin emisiones: total cero y desglose vacio', async () => {

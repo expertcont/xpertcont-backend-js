@@ -1654,14 +1654,21 @@ const generaJsonPrevioCPEexpertcont = async( p_periodo,
         return (jsonString);
 };
 
-// Las NC solo reducen las ventas cuando su referencia pertenece al filtro:
-// mismo dia en la vista diaria, mismo mes y anio en la vista mensual.
+// SOLO comercial: docs/comercial-ventas-totales-nc.md. No aplicar a encomiendas.
+// r_cod conserva el CPE original (01/03/NP), nunca 07/08 para las notas.
+// Las NC comerciales se identifican por r_cod_ref = '07'. r_fecemi_ref
+// contiene la fecha de la NC: solo descuenta dentro del dia/mes consultado.
+// Una fecha nula es un dato incompleto y excluye la NC, sin buscar el original.
 const filtroNotasCreditoVentasSQL = `
   AND (
-    (r_cod <> '07' AND COALESCE(r_cod_ref, '') <> '07')
+    COALESCE(r_cod_ref, '') <> '07'
     OR (
-      ($4::date IS NOT NULL AND COALESCE(r_fecemi_ref, referencia.fecha_original) = $4::date)
-      OR ($4::date IS NULL AND TO_CHAR(COALESCE(r_fecemi_ref, referencia.fecha_original), 'YYYY-MM') = $1)
+      ($4::date IS NOT NULL AND r_fecemi_ref = $4::date)
+      OR (
+        $4::date IS NULL
+        AND r_fecemi_ref >= ($1 || '-01')::date
+        AND r_fecemi_ref < ($1 || '-01')::date + INTERVAL '1 month'
+      )
     )
   )
 `;
@@ -1671,36 +1678,16 @@ const filtroNotasCreditoVentasSQL = `
 const ventasNetasFiltradasSQL = `
   SELECT
     ctrl_crea_us,
-    CASE WHEN r_cod = '07' OR r_cod_ref = '07' THEN -ABS(r_monto_total) ELSE r_monto_total END AS monto_venta,
-    CASE WHEN r_cod = '07' OR r_cod_ref = '07' THEN NULL
+    CASE WHEN r_cod_ref = '07' THEN -ABS(r_monto_total) ELSE r_monto_total END AS monto_venta,
+    CASE WHEN r_cod_ref = '07' THEN NULL
          ELSE NULLIF(BTRIM(forma_pago2), '') END AS otro_pago,
     CASE
       -- La NC no tiene distribucion de pagos: descuenta su total del efectivo.
-      WHEN r_cod = '07' OR r_cod_ref = '07' THEN 0
+      WHEN r_cod_ref = '07' THEN 0
       WHEN NULLIF(BTRIM(forma_pago2), '') IS NULL THEN 0
       ELSE COALESCE(efectivo2, 0)
     END AS monto_otro_pago
   FROM mve_venta AS venta
-  LEFT JOIN LATERAL (
-    -- Las NC comerciales conservan la clave de la factura y otro elemento.
-    -- Si falta r_fecemi_ref, recuperar la fecha del documento original.
-    -- La agregacion evita duplicar importes y descarta referencias ambiguas.
-    SELECT CASE WHEN COUNT(DISTINCT original.r_fecemi) = 1
-                THEN MIN(original.r_fecemi) END AS fecha_original
-    FROM mve_venta AS original
-    WHERE venta.r_fecemi_ref IS NULL
-      AND (venta.r_cod = '07' OR venta.r_cod_ref = '07')
-      AND original.id_usuario = venta.id_usuario
-      AND original.documento_id = venta.documento_id
-      AND original.periodo <= venta.periodo
-      AND original.r_cod = CASE WHEN venta.r_cod_ref = '07' THEN venta.r_cod ELSE venta.r_cod_ref END
-      AND original.r_serie = CASE WHEN venta.r_cod_ref = '07' THEN venta.r_serie ELSE venta.r_serie_ref END
-      AND original.r_numero = CASE WHEN venta.r_cod_ref = '07' THEN venta.r_numero ELSE venta.r_numero_ref END
-      AND original.elemento = 1
-      AND original.r_cod NOT IN ('07', '08')
-      AND COALESCE(original.r_cod_ref, '') NOT IN ('07', '08')
-      AND original.r_fecemi <= venta.r_fecemi
-  ) AS referencia ON TRUE
   WHERE periodo = $1
     AND id_usuario = $2
     AND documento_id = $3
