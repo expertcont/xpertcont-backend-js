@@ -44,6 +44,7 @@ const construirComprobanteResumenTransporte = (venta) => {
     total_inafecta: 0,
     total_gratuita: cortesia ? total : 0,
     total_igv: cortesia ? 0 : toNumber(venta.r_igv),
+    porc_igv: venta.porc_igv,
     tipo_operacion: venta.tipo_operacion,
     cortesia_tributaria: cortesia,
     origen: {
