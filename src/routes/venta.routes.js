@@ -1,6 +1,8 @@
 const {Router} = require('express');
 const pool = require('../db');
 const router = Router();
+const { obtenerCpeOriginalComercial } = require('../controllers/venta.controllers');
+router.get('/ad_ventacpeoriginal/:periodo/:id_anfitrion/:documento_id/:cod/:serie/:num', obtenerCpeOriginalComercial);
 const {obtenerRegistroTodos,obtenerRegistro,crearRegistro,actualizarRegistro,anularRegistro,eliminarRegistro, generarRegistro, generarComprobante, generarCPE, clonarRegistro, generarCPEexpertcont, generarResumenDiarioSunat, consultarResumenDiarioSunat, obtenerResumenesDiariosSunat, obtenerTotalVentas, obtenerTotalRecaudacion, generarPDFexpertcont, obtenerTotalUnidades, obtenerCodigosComprobante, obtenerPedidosPendientes, insertarVentaRefGrupo, generarVentaRefGrupoPendientes, retrocederVentaRefGrupoPendientes, obtenerReporteVentasReferencias, obtenerSeriesComprobante, obtenerTotalVentasUsuario} = require('../controllers/venta.controllers')
 
 router.get('/ad_venta/:periodo/:id_anfitrion/:documento_id/:dia', obtenerRegistroTodos);//

@@ -63,3 +63,35 @@ Con el filtro simple, el plan mensual consulto una sola particion, selecciono
 Pruebas: `tests/comercial-ventas-notas-credito.pg.test.js`. Cubren dia/mes,
 limites del mes, fechas nulas, multiples notas, ND y consistencia entre ventas,
 recaudacion y RECORDS.
+
+## Emision comercial: periodo original y fechas separadas (2027-01-01)
+
+- La clonacion conserva el periodo del CPE original en el parametro de URL
+  `periodo_original`. El formulario lo precarga en el modal Emitir y permite
+  seleccionarlo manualmente si se reabre un pedido sin ese contexto.
+- El campo solo aparece para NC/ND. Antes de emitir se verifica el original
+  por periodo exacto, empresa, tipo, serie, numero y elemento 1. El backend
+  repite la verificacion; la funcion PostgreSQL tambien valida el original.
+- `periodo` sigue siendo el periodo del pedido/nota; nunca se sustituye por
+  el periodo del CPE original. No se usa `periodo <= ...` para buscar su fecha.
+- Script: `docs/sql/fve_crear_comprobante_ref_periodo_original.sql`.
+  Agrega una sobrecarga de 21 argumentos con `p_periodo_original varchar`
+  al final, sin eliminar la firma anterior de 20 argumentos.
+- La funcion guarda la fecha persistida del pedido clonado en `r_fecemi_ref`
+  y obtiene `r_fecemi` del original usando su PK completa y periodo exacto.
+  Los detalles conservan el periodo de la nota y comparten la fecha original
+  con la cabecera. `p_fecha` se mantiene por compatibilidad, sin usarse.
+- Se conserva el helper existente `fve_genera_venta_elem` para asignar elementos
+  multiples; su implementacion interna no se modifica en este cambio.
+- El JSON de envio/reimpresion usa `r_fecemi_ref` para `r_cod_ref IN ('07','08')`
+  y `r_fecemi` para los CPE normales. Una nota sin fecha bloquea la generacion
+  del JSON; no usa la fecha del original como sustituto.
+- No requiere cambios en el backend API SUNAT: ya escribe la `fecha_emision`
+  recibida en el XML. No modifica transporte/encomiendas.
+- Instalacion coordinada: ejecutar primero el script SQL, desplegar backend
+  administrativo y luego frontend. Los clientes antiguos sin periodo original
+  no podran emitir notas con el backend nuevo hasta actualizar el frontend.
+- No se ejecuta una regularizacion historica automaticamente. Las notas
+  anteriores con fecha nula deben completarse por separado segun lo acordado.
+- Pruebas: `tests/comercial-emision-periodo.test.js` y
+  `tests/comercial-emision-periodo.pg.test.js` (PostgreSQL temporal/PGlite).

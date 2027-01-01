@@ -1,4 +1,5 @@
 const pool = require('../db');
+const { obtenerFechaEmisionComercial, consultarCpeOriginalComercial } = require('../utils/comercialEmision.utils');
 const {devuelveCadenaNull,devuelveNumero, convertirFechaString, convertirFechaStringComplete, corregirTCPEN, corregirMontoNotaCredito, obtenerPeriodoAnterior} = require('../utils/libreria.utils');
 const fetch = require('node-fetch');
 
@@ -632,6 +633,20 @@ const generarRegistro = async (req,res,next)=> {
   }
 };*/
 
+const obtenerCpeOriginalComercial = async (req, res) => {
+  try {
+    const { periodo, id_anfitrion, documento_id, cod, serie, num } = req.params;
+    const data = await consultarCpeOriginalComercial(pool, {
+      periodo_original: periodo, id_anfitrion, documento_id,
+      r_cod_ref: cod, r_serie_ref: serie, r_numero_ref: num,
+    });
+    return res.json({ success: true, data });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false,
+      message: error.status ? error.message : 'No se pudo verificar el CPE original.' });
+  }
+};
+
 const generarComprobante = async (req, res, next) => {
 
   const {
@@ -714,7 +729,11 @@ const generarComprobante = async (req, res, next) => {
       );
 
     } else {
-      // Nota de crédito o débito (sin cambios)
+      // SOLO comercial: validar el original en su particion antes de emitir.
+      await consultarCpeOriginalComercial(pool, {
+        periodo_original: req.body.periodo_original, id_anfitrion, documento_id,
+        r_cod_ref, r_serie_ref, r_numero_ref,
+      });
       result = await pool.query(
         `SELECT r_cod, r_serie, r_numero, elemento, r_fecemi, r_monto_total
          FROM fve_crear_comprobante_ref(
@@ -722,7 +741,7 @@ const generarComprobante = async (req, res, next) => {
            $6, $7, $8, $9,
            $10, $11, $12, $13,
            $14, $15, $16, $17,
-           $18, $19, $20
+           $18, $19, $20, $21::varchar
          )`,
         [
           id_anfitrion,
@@ -748,7 +767,8 @@ const generarComprobante = async (req, res, next) => {
 
           r_moneda,
           r_forma_pago_id,
-          dias_credito
+          dias_credito,
+          req.body.periodo_original
         ]
       );
 
@@ -787,9 +807,10 @@ const generarComprobante = async (req, res, next) => {
 
   } catch (error) {
     console.error('Error al ejecutar la función fve_crear_comprobante:', error);
-    res.status(500).json({
+    res.status(error.status || (error.code === 'P0001' || error.code === 'P0002' ? 422 : 500)).json({
       success: false,
-      message: 'Error interno del servidor.',
+      message: error.status || error.code === 'P0001' || error.code === 'P0002'
+        ? error.message : 'No se pudo emitir el comprobante. Verifique la configuracion del servidor.',
     });
   }
 };
@@ -1159,7 +1180,7 @@ const generaJsonPrevioCPE = async( p_periodo,
             serie: (venta.r_serie_ref==null)? venta.r_serie:venta.r_serie_ref,      //new mod
             numero: (venta.r_numero_ref==null)? venta.r_numero:venta.r_numero_ref,  //new mod
             
-            fecha_emision: venta.r_fecemi.toISOString().split("T")[0],
+            fecha_emision: obtenerFechaEmisionComercial(venta),
             hora_emision: venta.ctrl_crea.toISOString().split("T")[1].split(".")[0],
             
             fecha_vencimiento: "",
@@ -1607,7 +1628,7 @@ const generaJsonPrevioCPEexpertcont = async( p_periodo,
             serie: (venta.r_serie_ref==null)? venta.r_serie:venta.r_serie_ref,      //new mod
             numero: (venta.r_numero_ref==null)? venta.r_numero:venta.r_numero_ref,  //new mod
             
-            fecha_emision: venta.r_fecemi.toISOString().split("T")[0],
+            fecha_emision: obtenerFechaEmisionComercial(venta),
             hora_emision: venta.ctrl_crea.toISOString().split("T")[1].split(".")[0],
             
             fecha_vencimiento: venta.r_fecvcto ? 
@@ -3276,6 +3297,7 @@ const obtenerReporteVentasReferencias = async (req, res) => {
 };
 
 module.exports = {
+    obtenerCpeOriginalComercial,
     obtenerRegistroTodos,
     obtenerRegistro,
     crearRegistro,
